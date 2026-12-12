@@ -1270,6 +1270,12 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
     panel.className = "env-shell-app-menu__panel";
     if (mode === "bookmarks") panel.setAttribute("data-layout", "start-split");
 
+    const backdrop = document.createElement("div");
+    backdrop.className = "env-shell-app-menu__backdrop";
+
+    const shadow = document.createElement("div");
+    shadow.className = "env-shell-app-menu__shadow";
+
     const frame = document.createElement("div");
     frame.className = "env-shell-app-menu__frame";
 
@@ -1378,7 +1384,11 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
     } else {
         panel.append(banner, tools, gridHost);
     }
+    
+    frame.append(shadow);
+    frame.append(backdrop);
     frame.append(panel);
+
     root.appendChild(frame);
 
     const host = resolveAppMenuHost();
