@@ -1,3 +1,4 @@
+import { afterYield } from "@fest-lib/core";
 /*
  * Filename: launcher-state.ts
  * FullPath: modules/projects/fl.ui/src/ui/speed-dial/launcher-state.ts
@@ -1561,7 +1562,7 @@ try {
             persistSpeedDialItems();
             persistSpeedDialMeta();
         };
-        scheduler?.yield?.()?.then?.(rewrite);
+        afterYield(rewrite);
         setTimeout(rewrite, 0);
         setTimeout(rewrite, 300);
         setTimeout(rewrite, 1200);
@@ -2437,7 +2438,7 @@ if (typeof globalThis !== "undefined" && typeof document !== "undefined") {
     if (typeof requestAnimationFrame === "function") {
         requestAnimationFrame(run);
     } else {
-        scheduler?.yield?.()?.then?.(run);
+        afterYield(run);
     }
 }
 

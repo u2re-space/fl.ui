@@ -1,3 +1,4 @@
+import { afterYield } from "@fest-lib/core";
 import { bindWith, defineElement, property, H } from "@fest-lib/lure";
 import { addEvent, handleProperty } from "@fest-lib/dom";
 import { preloadStyle } from "@fest-lib/style-lib";
@@ -69,7 +70,7 @@ export class LongTextInput extends UIElement {
         });
 
         // fix scrolling by horizontal
-        scheduler?.yield?.()?.then?.(() => {
+        afterYield(() => {
             this.initializeInput();
 
             //

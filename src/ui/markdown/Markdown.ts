@@ -1,3 +1,4 @@
+import { afterYield } from "@fest-lib/core";
 // @ts-ignore — canonical typography: `src/styles/ui/_markdown.scss` (veela-backed tokens)
 import styles from "veela-lib/ui/markdown.scss?inline";
 import { E, H, provide, asProvidedFile, defineElement, property } from "@fest-lib/lure";
@@ -70,10 +71,6 @@ const waitForClipboardFrame = (): Promise<void> =>
             const channel = new MessageChannel();
             channel.port1.onmessage = () => resolve();
             channel.port2.postMessage(undefined);
-            return;
-        }
-        if (typeof scheduler?.yield == "function") {
-            scheduler?.yield?.()?.then?.(resolve);
             return;
         }
         if (typeof queueMicrotask === "function") {

@@ -1,3 +1,4 @@
+import { afterYield } from "@fest-lib/core";
 /*
  * Filename: mount-ui-window.ts
  * FullPath: modules/shells/environment-shell/src/mount-ui-window.ts
@@ -592,7 +593,7 @@ export function mountUiWindow(
     };
 
     stampShellButtonHandlers();
-    scheduler?.yield?.()?.then?.(stampShellButtonHandlers);
+    afterYield(stampShellButtonHandlers);
     requestAnimationFrame(stampShellButtonHandlers);
     if (typeof MutationObserver !== "undefined") {
         chromeMo = new MutationObserver(() => stampShellButtonHandlers());

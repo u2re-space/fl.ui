@@ -1,3 +1,4 @@
+import { afterYield } from "@fest-lib/core";
 
 /*
  * Filename: TaskBar.ts
@@ -809,7 +810,7 @@ export function mountEnvironmentTaskBar(opts: EnvironmentTaskbarOptions): MountT
         paintActive();
     };
 
-    scheduler?.yield?.()?.then?.(syncStartChrome);
+    afterYield(syncStartChrome);
 
     if (appMenu) {
         const onAppMenuSurface = (): void => syncAppMenuChrome();

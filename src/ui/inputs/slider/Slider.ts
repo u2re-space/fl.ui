@@ -1,3 +1,4 @@
+import { afterYield } from "@fest-lib/core";
 /* **
  * @module ui/inputs/slider/Slider
  * @description Slider input element
@@ -70,7 +71,7 @@ export class SliderInput extends UIElement {
         super.onRender();
 
         // Initialize input after render
-        scheduler?.yield?.()?.then?.(() => this.initializeInput());
+        afterYield(() => this.initializeInput());
     }
 
     initializeInput() {
@@ -108,7 +109,7 @@ export class SliderInput extends UIElement {
         }
 
         // Initialize drag functionality after input is ready
-        scheduler?.yield?.()?.then?.(() => {
+        afterYield(() => {
             if (this.input && this.thumb && this.handle) {
                 dragSlider(this.thumb, this.handle, this.input);
             }

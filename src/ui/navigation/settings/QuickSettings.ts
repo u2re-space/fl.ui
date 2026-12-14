@@ -1,3 +1,4 @@
+import { afterYield } from "@fest-lib/core";
 /*
  * Filename: QuickSettings.ts
  * FullPath: modules/projects/fl.ui/src/ui/navigation/settings/QuickSettings.ts
@@ -385,7 +386,7 @@ const wireQuickSettingsPanel = (host: HTMLElement): void => {
         };
         /* WHY: close the flyout first so the new env window is not covered / dismissed. */
         if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
-        else scheduler?.yield?.()?.then?.(run);
+        else afterYield(run);
     };
     root.querySelectorAll<HTMLElement>("[data-qs-open]").forEach((btn) => {
         btn.addEventListener("click", () => {

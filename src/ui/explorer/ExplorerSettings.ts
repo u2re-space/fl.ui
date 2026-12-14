@@ -1,3 +1,4 @@
+import { afterYield } from "@fest-lib/core";
 /*
  * Filename: ExplorerSettings.ts
  * FullPath: modules/projects/fl.ui/src/ui/explorer/ExplorerSettings.ts
@@ -96,7 +97,7 @@ export class ExplorerSettings extends UIElement {
 
     onInitialize(): this {
         const result = super.onInitialize();
-        scheduler?.yield?.()?.then?.(() => {
+        afterYield(() => {
             paintSort(this);
             paintMounts(this);
             if (isNativeStorageAvailable()) {

@@ -7,7 +7,7 @@
  */
 
 import { observe, iterated, ref, affected } from "@fest-lib/object";
-import { isIdbScopePath, isUserScopePath } from "@fest-lib/core";
+import { isIdbScopePath, isUserScopePath, afterYield } from "@fest-lib/core";
 
 // PathRouter + FsBackend registry (Task 1). The router owns the virtual root
 // listing; backends registered at init keep the existing `/user/` + `/assets/`
@@ -91,10 +91,6 @@ const waitForClipboardFrame = (): Promise<void> =>
             const channel = new MessageChannel();
             channel.port1.onmessage = () => resolve();
             channel.port2.postMessage(undefined);
-            return;
-        }
-        if (typeof scheduler?.yield == "function") {
-            scheduler?.yield?.()?.then?.(resolve);
             return;
         }
         if (typeof queueMicrotask === "function") {

@@ -1,3 +1,4 @@
+import { afterYield } from "@fest-lib/core";
 /*
  * Filename: native-window-chrome.ts
  * FullPath: modules/projects/fl.ui/src/ui/containers/window/native-window-chrome.ts
@@ -184,7 +185,7 @@ export function subscribeNativeWindowChrome(options: NativeChromeSubscribeOption
         /* ignore */
     }
 
-    scheduler?.yield?.()?.then?.(emit);
+    afterYield(emit);
 
     return () => {
         for (const mq of mqs) {

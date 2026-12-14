@@ -1,3 +1,4 @@
+import { afterYield } from "@fest-lib/core";
 /*
  * Filename: tile-icon.ts
  * FullPath: modules/projects/fl.ui/src/ui/speed-dial/tile-icon.ts
@@ -241,7 +242,7 @@ export function createTileUiIconElement(opts: TileIconPaintOptions): HTMLElement
     void customElements.whenDefined("ui-icon").then(() => {
         if (!host.isConnected) {
             // Apply once connected so http(s) resources are not dropped pre-mount.
-            scheduler?.yield?.()?.then?.(() => {
+            afterYield(() => {
                 if (host.isConnected) apply();
             });
             return;

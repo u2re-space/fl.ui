@@ -1,3 +1,4 @@
+import { afterYield } from "@fest-lib/core";
 /*
  * Filename: Windows2.ts
  * FullPath: modules/projects/fl.ui/src/ui/containers/window/Windows2.ts
@@ -169,7 +170,7 @@ export class Windows2 extends UIElement {
 
     disconnectedCallback(): void {
         // WHY: elevateModel `appendChild` reparents — sync teardown + 8-frame rewire froze opens.
-        scheduler?.yield?.()?.then?.(() => {
+        afterYield(() => {
             if (this.isConnected) return;
             this.#nativeUnbind?.();
             this.#nativeUnbind = null;
@@ -204,7 +205,7 @@ export class Windows2 extends UIElement {
             if (this.#controlsReady) return;
             if (this.#wireAttempts++ < 12) requestAnimationFrame(run);
         };
-        scheduler?.yield?.()?.then?.(run);
+        afterYield(run);
     }
 
     /**

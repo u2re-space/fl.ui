@@ -1,3 +1,4 @@
+import { afterYield } from "@fest-lib/core";
 /*
  * Filename: SpeedDial.ts
  * FullPath: modules/projects/fl.ui/src/ui/speed-dial/SpeedDial.ts
@@ -698,7 +699,7 @@ const bindRootOrientation = (root: HTMLElement): void => {
     }
     mountWorkspacePager(root);
     bindIconGridShadowJanitor(root);
-    scheduler?.yield?.()?.then?.(() => bindIconGridShadowJanitor(root));
+    afterYield(() => bindIconGridShadowJanitor(root));
     const observer = new MutationObserver((records) => {
         if (records.some((record) => record.attributeName === "orient")) {
             syncGridLayout(root);
@@ -712,7 +713,7 @@ const bindRootOrientation = (root: HTMLElement): void => {
     screenOrientation?.addEventListener?.("change", onScreenOrientationChange);
     affected(gridLayoutState, () => syncGridLayout(root));
     syncGridLayout(root);
-    scheduler?.yield?.()?.then?.(() => syncGridLayout(root));
+    afterYield(() => syncGridLayout(root));
     if (typeof globalThis.requestAnimationFrame === "function") {
         globalThis.requestAnimationFrame(() => refreshRootCells(root));
     }
@@ -733,7 +734,7 @@ const scheduleRootCellRefresh = (): void => {
         const home = currentHomeRoot();
         if (home) refreshRootCells(home);
     };
-    scheduler?.yield?.()?.then?.(run);
+    afterYield(run);
     if (typeof globalThis.requestAnimationFrame === "function") {
         globalThis.requestAnimationFrame(run);
     }
@@ -1023,7 +1024,7 @@ const bindCell = (el: HTMLElement, args: any): void => {
     };
     sync();
     /* WHY: lure writes `style=` after `ref=` and would drop `--cell-*` (incl. 0,0). */
-    scheduler?.yield?.()?.then?.(sync);
+    afterYield(sync);
     if (typeof globalThis.requestAnimationFrame === "function") {
         globalThis.requestAnimationFrame(sync);
     }
@@ -1197,7 +1198,7 @@ const attachItemNode = (item: SpeedDialItem, el?: HTMLElement | null, interactiv
                 el.closest<HTMLElement>(".speed-dial-root")
                 || el.ownerDocument?.getElementById("home")
             );
-            scheduler?.yield?.()?.then?.(retryDrag);
+            afterYield(retryDrag);
             if (typeof globalThis.requestAnimationFrame === "function") {
                 globalThis.requestAnimationFrame(retryDrag);
             }
@@ -1224,7 +1225,7 @@ const attachItemNode = (item: SpeedDialItem, el?: HTMLElement | null, interactiv
         }
         ensureShapedUnderSibling(el, item);
         if (!shouldHideShapedUnder(el) && !findShapedUnder(el)) {
-            scheduler?.yield?.()?.then?.(() => ensureShapedUnderSibling(el, item));
+            afterYield(() => ensureShapedUnderSibling(el, item));
             if (typeof globalThis.requestAnimationFrame === "function") {
                 globalThis.requestAnimationFrame(() => ensureShapedUnderSibling(el, item));
             }
@@ -1760,7 +1761,7 @@ const handleWallpaperDropOrPaste = (event: DragEvent | ClipboardEvent) => {
         }
         if (!policyEv.defaultPrevented) applyWallpaperFromImageFile(imageFile);
         // Best-effort OPFS mirror (non-blocking); IDB is the source of truth for paint.
-        scheduler?.yield?.()?.then?.(() => {
+        afterYield(() => {
             try {
                 handleIncomingEntries(dataTransfer, "/images/wallpaper/", null, (file) => {
                     if (!looksLikeImageFile(file)) return;
@@ -2031,7 +2032,7 @@ export function SpeedDial(makeView: any) {
     const hostEvents = globalThis as { __CWSP_SD_HOST_EVENTS_V1__?: boolean };
     if (!hostEvents.__CWSP_SD_HOST_EVENTS_V1__) {
         hostEvents.__CWSP_SD_HOST_EVENTS_V1__ = true;
-        scheduler?.yield?.()?.then?.(() => syncWidgetsAfterGridChange());
+        afterYield(() => syncWidgetsAfterGridChange());
         window.addEventListener(WORKSPACE_PAGE_EVENT, () => {
             hideAndroidWidgetHosts();
             scheduleRootCellRefresh();
@@ -2039,7 +2040,7 @@ export function SpeedDial(makeView: any) {
         });
         if (typeof ResizeObserver === "function") {
             const ro = new ResizeObserver(() => syncAndroidWidgetHosts());
-            scheduler?.yield?.()?.then?.(() => {
+            afterYield(() => {
                 const home = document.getElementById("home");
                 if (home) ro.observe(home);
             });

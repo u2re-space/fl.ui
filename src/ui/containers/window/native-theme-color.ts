@@ -1,3 +1,4 @@
+import { afterYield } from "@fest-lib/core";
 /*
  * Filename: native-theme-color.ts
  * FullPath: modules/projects/fl.ui/src/ui/containers/window/native-theme-color.ts
@@ -446,7 +447,7 @@ export const restoreThemeColorAfterNativeWindow = (exitingHost?: HTMLElement | n
 };
 
 if (typeof document !== "undefined") {
-    scheduler?.yield?.()?.then?.(() => {
+    afterYield(() => {
         try {
             syncAmbientThemeColor();
         } catch {

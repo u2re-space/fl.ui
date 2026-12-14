@@ -1,3 +1,4 @@
+import { afterYield } from "@fest-lib/core";
 /*
  * Filename: action-registry.ts
  * FullPath: modules/projects/fl.ui/src/ui/speed-dial/action-registry.ts
@@ -288,7 +289,7 @@ const enqueueLauncherIcon = (spec: IconBatchSpec): Promise<string> => {
         iconBatchQueue.set(spec.resultKey, { spec, resolve });
         if (iconBatchScheduled) return;
         iconBatchScheduled = true;
-        scheduler?.yield?.()?.then?.(() => {
+        afterYield(() => {
             iconBatchScheduled = false;
             void flushIconBatch();
         });

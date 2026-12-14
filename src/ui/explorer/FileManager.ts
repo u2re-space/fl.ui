@@ -1,3 +1,4 @@
+import { afterYield } from "@fest-lib/core";
 import { H, defineElement, property, getDir, valueLink } from "@fest-lib/lure";
 import { addEvent } from "@fest-lib/dom";
 import { preloadStyle } from "@fest-lib/style-lib";
@@ -87,7 +88,7 @@ export class FileManager extends UIElement {
         }
 
         //
-        scheduler?.yield?.()?.then?.(() => {
+        afterYield(() => {
             this.#pathWatcherDisposer?.();
             this.#pathWatcherDisposer = null;
             if (!this.pathRef) return;

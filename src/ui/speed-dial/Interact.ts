@@ -8,7 +8,7 @@ import { RAFBehavior, orientOf, resolveGridCellFromClientPoint } from "@fest-lib
 import { setStyleProperty } from "@fest-lib/style-lib";
 import { makeObjectAssignable, observe, affected, numberRef } from "@fest-lib/object";
 import { makeShiftTrigger, LongPressHandler, clampCell, bindDraggable } from "@fest-lib/lure";
-import { redirectCell } from "@fest-lib/core";
+import { redirectCell, afterYield } from "@fest-lib/core";
 import type { GridArgsType, GridItemType } from "@fest-lib/core";
 import { bindPointerInteraction } from "./pointer-interaction";
 import { normalizeOrient, type GridCell } from "./layout";
@@ -72,7 +72,7 @@ export const reflectCell = async (newItem: HTMLElement, pArgs: GridArgsType, _wi
         (pArgs?.layout as any)?.rows || pArgs?.layout?.[1] || 8
     ];
     const { item, list, items } = pArgs;
-    await new Promise(r => scheduler?.yield?.()?.then?.(() => r(true)));
+    await new Promise(r => afterYield(() => r(true)));
     return affected?.(item, (_state, property) => {
         const gridSystem = newItem?.parentElement;
         layout[0] = parseInt(gridSystem?.getAttribute?.("data-grid-columns") || "4") || layout[0];
