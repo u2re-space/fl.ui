@@ -4,4 +4,4 @@
  * Reason for changes: Public FL.UI stylesheet facade delegates to canonical Veela UI.
  */
 
-@forward "pkg:@fest-lib/veela/scss/ui";
+@forward "./ui/index.scss";
