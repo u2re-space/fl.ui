@@ -43,6 +43,14 @@ export type StorageEntry = {
     lastModified?: number;
 };
 
+export type SafMount = {
+    id: string;
+    label: string;
+    uri: string;
+    path: string;
+    primary?: boolean;
+};
+
 export type AllFilesStatus = {
     allFilesAccess: boolean;
     runtimeGranted?: boolean;
@@ -50,11 +58,17 @@ export type AllFilesStatus = {
 };
 
 export type ExplorerStorageApi = {
-    list?: (root: "sdcard" | "saf", path?: string) => Promise<StorageEntry[]>;
+    list?: (root: "sdcard" | "saf", path?: string, mountId?: string) => Promise<StorageEntry[]>;
     pickSaf?: () => Promise<string>;
+    pickSafMount?: () => Promise<SafMount | null>;
+    listSafMounts?: () => Promise<SafMount[]>;
+    removeSafMount?: (id: string) => Promise<boolean>;
     allFilesStatus?: () => Promise<AllFilesStatus>;
     requestAllFiles?: () => Promise<boolean>;
 };
+
+type NativeRoot = "sdcard" | "saf";
+type ParsedNativePath = { root: NativeRoot; rel: string; mountId?: string };
 
 let api: ExplorerStorageApi | null = null;
 
@@ -123,14 +137,23 @@ export const toNativeStorageVirtualPath = (raw: string): string => {
         /* keep raw */
     }
     const mapped = toExplorerStoragePath(s, false);
-    return /^\/(?:sdcard|saf)(?:\/|$)/i.test(mapped) ? mapped : "";
+    return /^\/(?:sdcard|saf|saf-mounts)(?:\/|$)/i.test(mapped) ? mapped : "";
 };
 
 const parseNativeStoragePath = (
     virtualPath: string
-): { root: "sdcard" | "saf"; rel: string } | null => {
+): ParsedNativePath | null => {
     const raw = toNativeStorageVirtualPath(virtualPath) || String(virtualPath || "").trim();
     if (!raw) return null;
+    if (raw === "/saf-mounts" || raw.startsWith("/saf-mounts/")) {
+        const rest = raw.startsWith("/saf-mounts/") ? raw.slice("/saf-mounts/".length) : "";
+        if (!rest) return null;
+        const slash = rest.indexOf("/");
+        const mountId = slash >= 0 ? rest.slice(0, slash) : rest;
+        if (!mountId) return null;
+        const rel = slash >= 0 ? rest.slice(slash) : "/";
+        return { root: "saf", rel: rel || "/", mountId };
+    }
     const root: "sdcard" | "saf" | "" =
         raw === "/saf" || raw.startsWith("/saf/")
             ? "saf"
@@ -144,6 +167,9 @@ const parseNativeStoragePath = (
     return { root, rel: rel || "/" };
 };
 
+const mountFields = (parsed: ParsedNativePath | null): Record<string, unknown> =>
+    parsed?.mountId ? { mountId: parsed.mountId } : {};
+
 export const isNativeStorageAvailable = (): boolean => {
     if (api?.list) return true;
     try {
@@ -155,11 +181,16 @@ export const isNativeStorageAvailable = (): boolean => {
 };
 
 export const listNativeStorage = async (
-    root: "sdcard" | "saf",
-    path = "/"
+    root: NativeRoot,
+    path = "/",
+    mountId = ""
 ): Promise<StorageEntry[]> => {
-    if (api?.list) return api.list(root, path);
-    const echo = await capacitorInvoke("storage:list", { root, path });
+    if (api?.list && !mountId) return api.list(root, path);
+    const echo = await capacitorInvoke("storage:list", {
+        root,
+        path,
+        ...(mountId ? { mountId } : {})
+    });
     const rows = (echo.entries || echo.files) as StorageEntry[] | undefined;
     return Array.isArray(rows) ? rows : [];
 };
@@ -214,7 +245,11 @@ export const readNativeStorageFile = async (
     const parsed = parseNativeStoragePath(virtualPath);
     if (!parsed) return null;
     const readOnce = async (): Promise<{ file: File | null; error: string }> => {
-        const echo = await capacitorInvoke("storage:read", { root: parsed.root, path: parsed.rel });
+        const echo = await capacitorInvoke("storage:read", {
+            root: parsed.root,
+            path: parsed.rel,
+            ...mountFields(parsed)
+        });
         const name = String(echo.name || virtualPath.split("/").filter(Boolean).pop() || "file");
         const error = String(echo.error || "");
         const file = await fileFromReadEcho(echo, name);
@@ -362,7 +397,11 @@ export const readNativeStorageUri = async (uri: string): Promise<File | null> =>
 export const resolveNativeStorageUri = async (virtualPath: string): Promise<string> => {
     const parsed = parseNativeStoragePath(virtualPath);
     if (!parsed) return "";
-    const echo = await capacitorInvoke("storage:uri", { root: parsed.root, path: parsed.rel });
+    const echo = await capacitorInvoke("storage:uri", {
+        root: parsed.root,
+        path: parsed.rel,
+        ...mountFields(parsed)
+    });
     return String(echo.uri || echo.url || "").trim();
 };
 
@@ -370,7 +409,11 @@ export const resolveNativeStorageUri = async (virtualPath: string): Promise<stri
 export const copyNativeStorageImage = async (virtualPath: string): Promise<boolean> => {
     const parsed = parseNativeStoragePath(virtualPath);
     if (!parsed) return false;
-    const echo = await capacitorInvoke("storage:copy-image", { root: parsed.root, path: parsed.rel });
+    const echo = await capacitorInvoke("storage:copy-image", {
+        root: parsed.root,
+        path: parsed.rel,
+        ...mountFields(parsed)
+    });
     return echo.copied === true || echo.ok === true;
 };
 
@@ -405,6 +448,7 @@ export const writeNativeStorageFile = async (
         root: parsed.root,
         path: parsed.rel,
         mimeType: String(opts?.mimeType || (content instanceof Uint8Array ? "application/octet-stream" : "text/markdown")),
+        ...mountFields(parsed),
         ...nativeWriteFields(content)
     };
     const echo = await capacitorInvoke("storage:write", payload);
@@ -640,7 +684,7 @@ export const removeNativeStorage = async (virtualPath: string): Promise<void> =>
     if (typeof plugin?.invoke !== "function") throw new Error("no native storage");
     const r = (await plugin.invoke({
         channel: "storage:delete",
-        payload: { root: parsed.root, path: parsed.rel }
+        payload: { root: parsed.root, path: parsed.rel, ...mountFields(parsed) }
     })) as { ok?: boolean; echo?: { deleted?: boolean; error?: string; ok?: boolean } };
     const echo = r?.echo || {};
     if (r?.ok === false || echo.deleted !== true) {
@@ -661,6 +705,7 @@ export const shareNativeStorageFile = async (
     const echo = await capacitorInvoke("storage:share", {
         root: parsed.root,
         path: parsed.rel,
+        ...mountFields(parsed),
         ...(mimeType ? { mimeType } : {}),
         ...(title ? { title } : {}),
         ...(packageName ? { packageName } : {})
@@ -672,7 +717,11 @@ export const shareNativeStorageFile = async (
 export const resolveNativeStorageRealPath = async (virtualPath: string): Promise<string> => {
     const parsed = parseNativeStoragePath(virtualPath);
     if (!parsed) return "";
-    const echo = await capacitorInvoke("storage:realpath", { root: parsed.root, path: parsed.rel });
+    const echo = await capacitorInvoke("storage:realpath", {
+        root: parsed.root,
+        path: parsed.rel,
+        ...mountFields(parsed)
+    });
     return String(echo.path || echo.uri || echo.url || "").trim();
 };
 
@@ -692,6 +741,7 @@ export const openNativeStorageFile = async (
     const echo = await capacitorInvoke("storage:open", {
         root: parsed.root,
         path: parsed.rel,
+        ...mountFields(parsed),
         chooser: packageName ? opts.chooser === true : opts.chooser !== false,
         ...(packageName ? { packageName } : {}),
         ...(mimeType ? { mimeType } : {}),
@@ -726,14 +776,23 @@ export const ensureNativeStorageProvide = async (): Promise<void> => {
                 handle: opened.uri ? nativeHandleFromUri(opened.uri, opened.file.name) : null
             };
         });
-        const bind = (root: "/sdcard/" | "/saf/"): void => {
+        const bind = (root: "/sdcard/" | "/saf/" | "/saf-mounts/"): void => {
             registerProvideBackend({
                 root,
                 list: async (path) => {
                     const parsed = parseNativeStoragePath(String(path || root));
+                    if (root === "/saf-mounts/" && (!parsed || !parsed.mountId)) {
+                        const mounts = await listSafMounts();
+                        return mounts.map((mount) => ({
+                            name: mount.label,
+                            kind: "directory" as const,
+                            path: mount.path
+                        }));
+                    }
                     const rows = await listNativeStorage(
-                        parsed?.root || (root === "/saf/" ? "saf" : "sdcard"),
-                        parsed?.rel || "/"
+                        parsed?.root || (root === "/saf/" || root === "/saf-mounts/" ? "saf" : "sdcard"),
+                        parsed?.rel || "/",
+                        parsed?.mountId || ""
                     );
                     const base = String(path || root).endsWith("/") ? String(path || root) : `${path || root}/`;
                     return rows
@@ -753,6 +812,7 @@ export const ensureNativeStorageProvide = async (): Promise<void> => {
         };
         bind("/sdcard/");
         bind("/saf/");
+        bind("/saf-mounts/");
     } catch {
         /* web / lure missing */
     }
@@ -762,6 +822,195 @@ export const pickSafTree = async (): Promise<string> => {
     if (api?.pickSaf) return api.pickSaf();
     const echo = await capacitorInvoke("storage:pick-saf", {});
     return String(echo.uri || echo.treeUri || "");
+};
+
+const safMountFromEcho = (echo: Record<string, unknown>): SafMount | null => {
+    const uri = String(echo.uri || echo.treeUri || "").trim();
+    if (!uri) return null;
+    const id = String(echo.id || "").trim();
+    const label = String(echo.label || echo.name || "").trim() || "SAF folder";
+    return {
+        id,
+        label,
+        uri,
+        path: String(echo.path || (id ? `/saf-mounts/${id}/` : "")).trim(),
+        primary: echo.primary === true
+    };
+};
+
+/** Pick a SAF folder and return its persisted mount descriptor (id/label/path). */
+export const pickSafMount = async (): Promise<SafMount | null> => {
+    if (api?.pickSafMount) return api.pickSafMount();
+    const echo = await capacitorInvoke("storage:pick-saf", {});
+    return safMountFromEcho(echo);
+};
+
+export const listSafMounts = async (): Promise<SafMount[]> => {
+    if (api?.listSafMounts) return api.listSafMounts();
+    const echo = await capacitorInvoke("storage:saf-mounts", {});
+    const rows = (echo.mounts || echo.entries) as Array<Record<string, unknown>> | undefined;
+    if (!Array.isArray(rows)) return [];
+    return rows
+        .map((row) => ({
+            id: String(row.id || "").trim(),
+            label: String(row.label || row.name || "").trim() || "SAF folder",
+            uri: String(row.uri || "").trim(),
+            path: String(row.path || (row.id ? `/saf-mounts/${String(row.id).trim()}/` : "")).trim(),
+            primary: row.primary === true
+        }))
+        .filter((row) => row.id && row.path);
+};
+
+export const removeSafMount = async (id: string): Promise<boolean> => {
+    if (api?.removeSafMount) return api.removeSafMount(id);
+    const target = String(id || "").trim();
+    if (!target) return false;
+    const echo = await capacitorInvoke("storage:remove-saf-mount", { id: target });
+    return echo.removed === true || echo.ok === true;
+};
+
+type NativeItemRef = { root: NativeRoot; path: string; mountId?: string };
+
+const nativeItemRef = (virtualPath: string): NativeItemRef | null => {
+    const parsed = parseNativeStoragePath(virtualPath);
+    if (!parsed) return null;
+    return {
+        root: parsed.root,
+        path: parsed.rel,
+        ...(parsed.mountId ? { mountId: parsed.mountId } : {})
+    };
+};
+
+const nativeFlatFields = (prefix: string, parsed: ParsedNativePath): Record<string, unknown> => ({
+    [`${prefix}Root`]: parsed.root,
+    [`${prefix}Path`]: parsed.rel,
+    ...(parsed.mountId ? { [`${prefix}MountId`]: parsed.mountId } : {})
+});
+
+/** Create a native directory (parents included) under /sdcard/ or a SAF mount. */
+export const nativeMkdir = async (virtualPath: string): Promise<void> => {
+    const parsed = parseNativeStoragePath(virtualPath);
+    if (!parsed) throw new Error("not native storage");
+    const echo = await capacitorInvoke("storage:mkdir", {
+        root: parsed.root,
+        path: parsed.rel,
+        ...mountFields(parsed)
+    });
+    if (echo.ok === false || echo.created !== true) {
+        throw new Error(String(echo.error || "mkdir failed"));
+    }
+};
+
+/** Rename one native file/folder in place (single path segment newName). */
+export const nativeRename = async (virtualPath: string, newName: string): Promise<void> => {
+    const parsed = parseNativeStoragePath(virtualPath);
+    if (!parsed) throw new Error("not native storage");
+    const name = String(newName || "").trim();
+    if (!name) throw new Error("bad name");
+    const echo = await capacitorInvoke("storage:rename", {
+        root: parsed.root,
+        path: parsed.rel,
+        ...mountFields(parsed),
+        newName: name
+    });
+    if (echo.ok === false || echo.renamed !== true) {
+        throw new Error(String(echo.error || "rename failed"));
+    }
+};
+
+/** Copy one native file/folder (recursively) to another native path. */
+export const nativeCopy = async (fromPath: string, toPath: string): Promise<void> => {
+    const from = parseNativeStoragePath(fromPath);
+    const to = parseNativeStoragePath(toPath);
+    if (!from || !to) throw new Error("not native storage");
+    const echo = await capacitorInvoke("storage:copy", {
+        ...nativeFlatFields("from", from),
+        ...nativeFlatFields("to", to)
+    });
+    if (echo.ok === false || echo.copied !== true) {
+        throw new Error(String(echo.error || "copy failed"));
+    }
+};
+
+/** Move one native file/folder (recursively) to another native path. */
+export const nativeMove = async (fromPath: string, toPath: string): Promise<void> => {
+    const from = parseNativeStoragePath(fromPath);
+    const to = parseNativeStoragePath(toPath);
+    if (!from || !to) throw new Error("not native storage");
+    const echo = await capacitorInvoke("storage:move", {
+        ...nativeFlatFields("from", from),
+        ...nativeFlatFields("to", to)
+    });
+    if (echo.ok === false || echo.moved !== true) {
+        throw new Error(String(echo.error || "move failed"));
+    }
+};
+
+export type NativeZipResult = {
+    ok: boolean;
+    path?: string;
+    name?: string;
+    error?: string;
+};
+
+/** Zip selected native files/folders into destDir/name (Java ZipOutputStream). */
+export const createNativeZipArchive = async (
+    itemPaths: string[],
+    destDir: string,
+    name: string
+): Promise<NativeZipResult> => {
+    const dest = parseNativeStoragePath(destDir);
+    if (!dest) return { ok: false, error: "not native storage" };
+    const fileName = String(name || "archive.zip").trim() || "archive.zip";
+    const baseRel = dest.rel === "/" ? "" : dest.rel.replace(/^\/+|\/+$/g, "");
+    const destRel = `${baseRel ? `${baseRel}/` : ""}${fileName}`;
+    const items: NativeItemRef[] = [];
+    for (const itemPath of itemPaths) {
+        const ref = nativeItemRef(itemPath);
+        if (ref) items.push(ref);
+    }
+    if (!items.length) return { ok: false, error: "no items" };
+    const echo = await capacitorInvoke("storage:zip", {
+        ...nativeFlatFields("dest", { ...dest, rel: destRel }),
+        items
+    });
+    if (echo.ok === false || echo.written !== true) {
+        return { ok: false, error: String(echo.error || "zip failed") };
+    }
+    const prefix =
+        dest.root === "sdcard"
+            ? "/sdcard/"
+            : dest.mountId
+              ? `/saf-mounts/${dest.mountId}/`
+              : "/saf/";
+    return {
+        ok: true,
+        name: fileName,
+        path: `${prefix}${destRel}`
+    };
+};
+
+/** ACTION_SEND_MULTIPLE for selected native files (expands dirs one level in Java). */
+export const shareNativeStorageFiles = async (
+    virtualPaths: string[],
+    opts: { mimeType?: string; title?: string; packageName?: string } = {}
+): Promise<boolean> => {
+    const items: NativeItemRef[] = [];
+    for (const virtualPath of virtualPaths) {
+        const ref = nativeItemRef(virtualPath);
+        if (ref) items.push(ref);
+    }
+    if (!items.length) return false;
+    const mimeType = String(opts.mimeType || "").trim();
+    const title = String(opts.title || "Share").trim();
+    const packageName = String(opts.packageName || "").trim();
+    const echo = await capacitorInvoke("storage:share-many", {
+        items,
+        ...(mimeType ? { mimeType } : {}),
+        ...(title ? { title } : {}),
+        ...(packageName ? { packageName } : {})
+    });
+    return echo.opened === true || echo.sent === true || echo.ok === true;
 };
 
 export const getAllFilesStatus = async (): Promise<AllFilesStatus> => {

@@ -15,7 +15,7 @@ import {
 } from "./fs-backend.js";
 import { createChromeBookmarksBackend } from "./backends/chrome-bookmarks-backend.js";
 import { createChromeDownloadsBackend } from "./backends/chrome-downloads-backend.js";
-import { createNativeFsBackend } from "./backends/native-fs-backend.js";
+import { createNativeFsBackend, createNativeSafMountsBackend } from "./backends/native-fs-backend.js";
 import {
     createNeutralinoFsBackend,
     isNeutralinoFilesystemAvailable,
@@ -396,6 +396,7 @@ export function ensureDefaultFsBackends(): void {
   if (isNativeStorageAvailable()) {
     if (!resolveFsBackend("/sdcard/")) registerFsBackend(createNativeFsBackend("/sdcard/"));
     if (!resolveFsBackend("/saf/")) registerFsBackend(createNativeFsBackend("/saf/"));
+    if (!resolveFsBackend("/saf-mounts/")) registerFsBackend(createNativeSafMountsBackend());
   }
   /*
    * WHY: Neutralino desktop has no OPFS / SAF. `/desktop/` is the user home tree.

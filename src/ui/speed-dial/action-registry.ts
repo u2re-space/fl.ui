@@ -568,15 +568,15 @@ const tryLaunchLinkTargetSku = async (target: string): Promise<boolean> => {
 export const nativeStorageVirtualPath = (raw: string): string => {
     const s = String(raw || "").trim();
     if (!s) return "";
-    if (/^\/(?:sdcard|saf)(?:\/|$)/i.test(s)) return s;
-    if (/^(?:sdcard|saf)(?:\/|$)/i.test(s)) return `/${s}`;
+    if (/^\/(?:sdcard|saf|saf-mounts)(?:\/|$)/i.test(s)) return s;
+    if (/^(?:sdcard|saf|saf-mounts)(?:\/|$)/i.test(s)) return `/${s}`;
     let stripped = s.replace(/^file:\/\/(?:localhost)?/i, "");
     try {
         stripped = decodeURIComponent(stripped);
     } catch {
         /* keep */
     }
-    if (/^\/(?:sdcard|saf)(?:\/|$)/i.test(stripped)) return stripped;
+    if (/^\/(?:sdcard|saf|saf-mounts)(?:\/|$)/i.test(stripped)) return stripped;
     const mapped = stripped.replace(
         /^(?:\/storage\/emulated\/0|\/mnt\/sdcard|storage\/emulated\/0|mnt\/sdcard)(?=\/|$)/i,
         "/sdcard"
@@ -1521,7 +1521,27 @@ const installBuiltins = (): void => {
             return;
         }
         if (isDirectory) {
-            if (linkTarget === "explorer" && (await tryLaunchLinkTargetSku("explorer"))) return;
+            if (linkTarget === "explorer") {
+                try {
+                    const bridge = await resolveLauncherBridgeForSpeedDial();
+                    const pkg = await packageForLinkTarget("explorer");
+                    const deep = `space.u2re.explorer://open?path=${encodeURIComponent(path)}`;
+                    if (
+                        pkg &&
+                        bridge?.launcherOpenUri &&
+                        (await bridge.launcherOpenUri(deep, {
+                            packageName: pkg,
+                            chooser: false,
+                            title: "Open folder"
+                        }))
+                    ) {
+                        return;
+                    }
+                } catch {
+                    /* web / stub */
+                }
+                if (await tryLaunchLinkTargetSku("explorer")) return;
+            }
             await opener?.("explorer", { path, initialPath: path } as any);
             return;
         }

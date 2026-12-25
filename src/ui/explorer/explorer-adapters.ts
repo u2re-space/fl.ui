@@ -26,6 +26,7 @@ export const EXPLORER_ADAPTER_LIBS = [
     { id: "crx-downloads", root: "/downloads/", kind: "crx" },
     { id: "android-fs", root: "/sdcard/", kind: "capacitor" },
     { id: "android-saf", root: "/saf/", kind: "capacitor" },
+    { id: "android-saf-mounts", root: "/saf-mounts/", kind: "capacitor" },
     { id: "directory-picker", root: "/mounts/", kind: "picker" },
     { id: "desktop-fs", root: "/desktop/", kind: "neutralino" }
 ] as const;

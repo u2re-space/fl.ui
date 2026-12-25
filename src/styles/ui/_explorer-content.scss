@@ -5,8 +5,8 @@
 //
 @layer components {
     /* WHY: no subgrid — Android WebView collapses name/size to 0 and spills Actions. */
-    $row-grid:        [icon] 2rem [name] minmax(5rem, 1fr) [size] 4.25rem [date] minmax(0, 7.5rem) [actions] 6.4rem;
-    $row-grid-mobile: [icon] 2rem [name] minmax(4.5rem, 1fr) [size] 3.75rem [date] 0 [actions] 6.4rem;
+    $row-grid:        [sel] 1.75rem [icon] 2rem [name] minmax(5rem, 1fr) [size] 4.25rem [date] minmax(0, 7.5rem) [actions] 6.4rem;
+    $row-grid-mobile: [sel] 1.75rem [icon] 2rem [name] minmax(4.5rem, 1fr) [size] 3.75rem [date] 0 [actions] 6.4rem;
 
     :host(ui-file-manager-content) {
         & {
@@ -173,6 +173,141 @@
                 outline: 2px solid var(--color-primary, #5a7fff);
                 outline-offset: -2px;
             }
+            &.row--selected {
+                background-color: color-mix(in oklab, var(--color-primary, #5a7fff) 18%, transparent);
+                box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-primary, #5a7fff) 45%, transparent);
+            }
+        }
+
+        .sel {
+            grid-column: sel;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        input.row-select,
+        input.row-select-all {
+            appearance: none !important;
+            -webkit-appearance: none !important;
+            position: relative;
+            display: inline-block;
+            inline-size: 1.2rem;
+            block-size: 1.2rem;
+            min-inline-size: 1.2rem;
+            min-block-size: 1.2rem;
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            border: 2px solid color-mix(in oklab, var(--color-primary, #5a7fff) 62%, var(--color-on-surface, #fff) 12%);
+            border-radius: 0.34rem;
+            background-color: color-mix(in oklab, var(--color-primary, #5a7fff) 10%, transparent);
+            color: var(--color-primary, #5a7fff);
+            pointer-events: auto;
+            cursor: pointer;
+            justify-self: center;
+            align-self: center;
+            box-shadow: 0 0 0 1px color-mix(in oklab, var(--color-primary, #5a7fff) 16%, transparent);
+        }
+
+        input.row-select:checked,
+        input.row-select-all:checked {
+            border-color: var(--color-primary, #5a7fff);
+            background-color: var(--color-primary, #5a7fff);
+            color: var(--color-on-primary, #fff);
+        }
+
+        input.row-select:checked::after,
+        input.row-select-all:checked::after {
+            content: "";
+            position: absolute;
+            inset-inline-start: 0.32rem;
+            inset-block-start: 0.12rem;
+            inline-size: 0.34rem;
+            block-size: 0.66rem;
+            border: solid var(--color-on-primary, #fff);
+            border-width: 0 0.15rem 0.15rem 0;
+            transform: rotate(45deg);
+        }
+
+        input.row-select:indeterminate,
+        input.row-select-all:indeterminate {
+            border-color: var(--color-primary, #5a7fff);
+            background-color: color-mix(in oklab, var(--color-primary, #5a7fff) 55%, transparent);
+        }
+
+        input.row-select:indeterminate::after,
+        input.row-select-all:indeterminate::after {
+            content: "";
+            position: absolute;
+            inset-inline-start: 0.22rem;
+            inset-block-start: 0.44rem;
+            inline-size: 0.68rem;
+            block-size: 0.15rem;
+            border: 0;
+            border-radius: 1px;
+            background: var(--color-on-primary, #fff);
+            transform: none;
+        }
+
+        .fm-selection-bar {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 0.4rem;
+            padding: 0.35rem 0.65rem;
+            border-bottom: 1px solid color-mix(in oklab, var(--color-on-surface) 10%, transparent);
+            background-color: color-mix(in oklab, var(--color-primary, #5a7fff) 10%, transparent);
+            color: var(--color-on-surface);
+            font-size: 0.8125rem;
+            pointer-events: auto;
+            touch-action: manipulation;
+        }
+
+        .fm-selection-bar[hidden] {
+            display: none !important;
+        }
+
+        .fm-selection-count {
+            font-weight: 600;
+            white-space: nowrap;
+        }
+
+        .fm-selection-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.3rem;
+            margin-inline-start: auto;
+        }
+
+        .fm-selection-actions .btn {
+            appearance: none;
+            -webkit-appearance: none;
+            min-height: 2rem;
+            padding: 0.2rem 0.7rem;
+            font: 600 0.75rem/1.1 inherit;
+            border-radius: 999px;
+            border: 1px solid color-mix(in oklab, var(--color-primary, #5a7fff) 58%, transparent);
+            background-color: color-mix(in oklab, var(--color-primary, #5a7fff) 18%, transparent);
+            color: var(--color-on-surface);
+            box-shadow: none;
+            cursor: pointer;
+        }
+
+        .fm-selection-actions .btn:active {
+            transform: scale(0.97);
+        }
+
+        .fm-selection-actions .btn[data-selection-action="create-zip"] {
+            background-color: var(--color-primary, #5a7fff);
+            color: var(--color-on-primary, #fff);
+            border-color: transparent;
+        }
+
+        .fm-selection-actions .btn[data-selection-action="delete"] {
+            border-color: color-mix(in oklab, #e5484d 62%, transparent);
+            background-color: color-mix(in oklab, #e5484d 16%, transparent);
+            color: light-dark(#9f1239, #fecaca);
         }
 
         .c:not(.icon) {
@@ -241,6 +376,21 @@
             }
         }
         .name { grid-column: name; inline-size: stretch; }
+        .row > .c.name,
+        .fm-grid-header > .c.name {
+            inline-size: stretch;
+            max-inline-size: 100%;
+            min-inline-size: 0;
+            justify-self: stretch;
+            overflow: hidden;
+        }
+        .row > .c.name .t,
+        .fm-grid-header > .c.name .t {
+            inline-size: 100%;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
         .size {
             grid-column: size;
             justify-content: end;
@@ -252,6 +402,13 @@
             text-align: end;
         }
         .actions { grid-column: actions; }
+        .row > .c.actions,
+        .fm-grid-header > .c.actions {
+            inline-size: 6.4rem;
+            max-inline-size: 6.4rem;
+            min-inline-size: 0;
+            justify-self: end;
+        }
 
         .row, ::slotted(.row), .fm-grid-header {
             grid-template-columns: #{$row-grid};

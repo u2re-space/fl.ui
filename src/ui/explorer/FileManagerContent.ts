@@ -176,6 +176,7 @@ export class FileManagerContent extends UIElement {
         this.operativeInstance ??= new FileOperative();
         this.operativeInstance.host = this as any;
         this.addEventListener("entries-updated", () => this.syncRows());
+        this.addEventListener("selection-changed", () => this.syncSelectionBar());
         addEvent(window, EXPLORER_SORT_EVENT, () => this.syncRows());
         // WHY: bookmarks ingress rejects (file bytes dropped/pasted/uploaded
         // into `/bookmarks/**`) are dispatched on the operative's host. Surface
@@ -260,6 +261,35 @@ export class FileManagerContent extends UIElement {
         });
         rows.append(fragment);
         this.kickRowPaint(rows);
+        this.syncSelectionBar();
+    }
+
+    private syncSelectionBar(): void {
+        const bar = this.shadowRoot?.querySelector(".fm-selection-bar") as HTMLElement | null;
+        const operative = this.operativeInstance;
+        if (!bar || !operative) return;
+        const raw: any = operative.entries;
+        const entries: FileEntryItem[] = Array.isArray(raw) ? raw : Array.isArray(raw?.value) ? raw.value : [];
+        const selected = operative.getSelectedItems();
+        const count = selected.length;
+        bar.hidden = count === 0;
+        const countEl = bar.querySelector(".fm-selection-count");
+        if (countEl) countEl.textContent = `${count} selected`;
+        const all = this.shadowRoot?.querySelector(".row-select-all") as HTMLInputElement | null;
+        if (all) {
+            all.checked = entries.length > 0 && count === entries.length;
+            all.indeterminate = count > 0 && count < entries.length;
+            all.disabled = entries.length === 0;
+        }
+        const selectedKeys = new Set(selected.map((item) => entryKey(item)));
+        const rowEls = Array.from(this.shadowRoot?.querySelectorAll(".row") || []) as HTMLElement[];
+        for (const rowEl of rowEls) {
+            const key = rowEl.getAttribute("data-entry-key") || "";
+            const on = Boolean(key) && selectedKeys.has(key);
+            const checkbox = rowEl.querySelector(".row-select") as HTMLInputElement | null;
+            if (checkbox) checkbox.checked = on;
+            rowEl.classList.toggle("row--selected", on);
+        }
     }
 
     /** WHY: WebView skips row glyphs after replaceChildren or shell re-slot. */
@@ -326,6 +356,17 @@ export class FileManagerContent extends UIElement {
             </div>
         </div>`;
         bindWith(itemEl, "--order", order, handleStyleChange);
+        const selected = operative.isSelected(item);
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.className = "row-select sel";
+        checkbox.checked = selected;
+        checkbox.title = "Select";
+        checkbox.setAttribute("aria-label", `Select ${item?.name || "item"}`);
+        checkbox.addEventListener("click", (ev) => ev.stopPropagation());
+        checkbox.addEventListener("change", () => operative.toggleSelection(item, checkbox.checked));
+        itemEl.prepend(checkbox);
+        if (selected) itemEl.classList.add("row--selected");
         return itemEl;
     }
 
@@ -335,6 +376,7 @@ export class FileManagerContent extends UIElement {
     render = function () {
         const self: any = this;
         const fileHeader = H`<div class="fm-grid-header">
+            <div class="c sel"><input type="checkbox" class="row-select-all" title="Select all" aria-label="Select all" /></div>
             <div class="c icon"><span class="t">@</span></div>
             <div class="c name"><span class="t">Name</span></div>
             <div class="c size"><span class="t">Size</span></div>
@@ -350,11 +392,33 @@ export class FileManagerContent extends UIElement {
         /* WHY: `will-change: contents` made Android WebView skip painting
          * row text until a later style recalc (icons still drew). */
         const fileRows = H`<div class="fm-grid-rows"></div>`;
+        const selectionBar = H`<div class="fm-selection-bar" part="selection-bar" hidden>
+            <span class="fm-selection-count">0 selected</span>
+            <div class="fm-selection-actions">
+                <button type="button" class="btn" data-selection-action="create-zip" title="Create ZIP archive">ZIP</button>
+                <button type="button" class="btn" data-selection-action="share" title="Share selected">Share</button>
+                <button type="button" class="btn" data-selection-action="copy" title="Copy selected">Copy</button>
+                <button type="button" class="btn" data-selection-action="cut" title="Cut selected">Cut</button>
+                <button type="button" class="btn" data-selection-action="delete" title="Delete selected">Delete</button>
+                <button type="button" class="btn" data-selection-action="clear-selection" title="Clear selection">Clear</button>
+            </div>
+        </div>`;
+        for (const btn of Array.from(selectionBar.querySelectorAll("[data-selection-action]")) as HTMLButtonElement[]) {
+            btn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                const action = btn.getAttribute("data-selection-action") || "";
+                if (action) void operative.runSelectionAction(action);
+            });
+        }
         this.$rowsContainer = fileRows as HTMLElement;
         createItemCtxMenu?.(fileRows, operative.onMenuAction.bind(operative), self.entries);
         afterYield(() => {
             self.bindDropHandlers();
             const root = self.shadowRoot;
+            const selectAll = root?.querySelector(".row-select-all") as HTMLInputElement | null;
+            if (selectAll) {
+                selectAll.addEventListener("change", () => operative.selectAll(selectAll.checked));
+            }
             const grids = Array.from(root?.querySelectorAll?.(".fm-grid") || []) as HTMLElement[];
             if (grids.length > 1) {
                 const latest = grids.at(-1) as HTMLElement;
@@ -366,10 +430,12 @@ export class FileManagerContent extends UIElement {
                 self.$rowsContainer = latest.querySelector(".fm-grid-rows") as HTMLElement | null;
             }
             self.syncRows();
+            self.syncSelectionBar();
         });
 
         //
         const rendered = H`<div class="fm-grid" part="grid">
+            ${selectionBar}
             ${fileHeader}
             ${fileRows}
         </div>`;

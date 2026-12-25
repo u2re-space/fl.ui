@@ -29,10 +29,13 @@ import {
     canShowDirectoryPicker,
     getAllFilesStatus,
     isNativeStorageAvailable,
+    listSafMounts,
     pickBrowserDirectory,
-    pickSafTree,
+    pickSafMount,
+    removeSafMount,
     requestAllFilesAccess,
-    type AllFilesStatus
+    type AllFilesStatus,
+    type SafMount
 } from "./storage-bridge.ts";
 
 // @ts-ignore
@@ -69,6 +72,64 @@ const paintMounts = (host: HTMLElement): void => {
     }
 };
 
+const openMountInExplorer = (host: HTMLElement, path: string): void => {
+    const root = host.getRootNode?.() as ShadowRoot | null;
+    const hostEl = root?.host as { navigate?: (target: string) => void | Promise<void> } | null;
+    if (typeof hostEl?.navigate === "function") {
+        void hostEl.navigate(path);
+        closeExplorerSettings();
+        return;
+    }
+    const fallback = document.querySelector("ui-file-manager") as { navigate?: (target: string) => void | Promise<void> } | null;
+    if (typeof fallback?.navigate === "function") {
+        void fallback.navigate(path);
+        closeExplorerSettings();
+    }
+};
+
+const paintSafMounts = (host: HTMLElement, mounts: SafMount[]): void => {
+    const list = host.querySelector("[data-explorer-saf-mounts]") as HTMLElement | null;
+    if (!list) return;
+    list.replaceChildren();
+    if (!mounts.length) {
+        list.dataset.empty = "1";
+        list.textContent = "No SAF folders mounted. Add one to browse it persistently under /saf-mounts/.";
+        return;
+    }
+    list.dataset.empty = "0";
+    for (const mount of mounts) {
+        const row = document.createElement("div");
+        row.className = "explorer-settings__mount";
+        const label = document.createElement("span");
+        label.textContent = `${mount.label}${mount.primary ? " (primary /saf/)" : ""}`;
+        const pathEl = document.createElement("code");
+        pathEl.textContent = mount.path;
+        const open = document.createElement("button");
+        open.className = "btn";
+        open.type = "button";
+        open.textContent = "Open";
+        open.addEventListener("click", () => openMountInExplorer(host, mount.path));
+        const remove = document.createElement("button");
+        remove.className = "btn";
+        remove.type = "button";
+        remove.textContent = "Remove";
+        remove.addEventListener("click", () => {
+            void removeSafMount(mount.id).then(() => {
+                void refreshSafMounts(host);
+                window.dispatchEvent(new CustomEvent("cwsp:explorer-mount-change"));
+            });
+        });
+        row.append(label, pathEl, open, remove);
+        list.append(row);
+    }
+};
+
+const refreshSafMounts = async (host: HTMLElement): Promise<SafMount[]> => {
+    const mounts = await listSafMounts().catch(() => []);
+    paintSafMounts(host, mounts);
+    return mounts;
+};
+
 const paintSort = (host: HTMLElement): void => {
     const prefs = peekExplorerSort();
     const by = host.querySelector("[data-explorer-sort-by]") as HTMLSelectElement | null;
@@ -102,6 +163,7 @@ export class ExplorerSettings extends UIElement {
             paintMounts(this);
             if (isNativeStorageAvailable()) {
                 void getAllFilesStatus().then((s) => paintStatus(this, s));
+                void refreshSafMounts(this);
             } else {
                 paintStatus(this, null, "Browser / PWA: use Mount folder (showDirectoryPicker).");
             }
@@ -160,7 +222,7 @@ export class ExplorerSettings extends UIElement {
                     <ui-icon icon="hard-drives" icon-style="duotone" size="20"></ui-icon>
                     Android storage
                 </h3>
-                <p>All-files is <code>/sdcard/</code>. A picked tree is <code>/saf/</code> in this Explorer only.</p>
+                <p>All-files is <code>/sdcard/</code>. SAF folders stay mounted across restarts: the newest is also <code>/saf/</code>; every mount is under <code>/saf-mounts/</code>.</p>
                 <p data-explorer-status class="explorer-settings__status">Checking…</p>
                 <div class="explorer-settings__actions">
                     <button class="btn btn--primary" type="button" disabled=${!native} on:click=${() => {
@@ -169,12 +231,21 @@ export class ExplorerSettings extends UIElement {
                         );
                     }}>Allow all files</button>
                     <button class="btn" type="button" disabled=${!native} on:click=${() => {
-                        void pickSafTree().then((uri) => {
-                            paintStatus(self, null, uri ? `SAF tree: ${uri}` : "SAF pick cancelled.");
+                        void pickSafMount().then(async (mount) => {
+                            await refreshSafMounts(self);
+                            const status = await getAllFilesStatus().catch(() => null);
+                            paintStatus(
+                                self,
+                                status,
+                                mount
+                                    ? `SAF mounted: ${mount.label} (${mount.path})`
+                                    : "SAF pick cancelled."
+                            );
                             window.dispatchEvent(new CustomEvent("cwsp:explorer-mount-change"));
                         });
-                    }}>Pick SAF folder</button>
+                    }}>Add SAF folder</button>
                 </div>
+                <div data-explorer-saf-mounts class="explorer-settings__mounts"></div>
             </section>
             <section class="explorer-settings__card">
                 <h3 class="explorer-settings__title">

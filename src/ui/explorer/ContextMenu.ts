@@ -722,6 +722,8 @@ const makeFileSystemOps = () => {
     return [
         { id: "delete", label: "Delete", icon: "trash" },
         { id: "rename", label: "Rename", icon: "pencil" },
+        { id: "copy", label: "Copy", icon: "copy" },
+        { id: "cut", label: "Cut", icon: "scissors" },
         { id: "copy-base64", label: "Copy as Base64 URL", icon: "code" },
         { id: "copy-text", label: "Copy as text", icon: "text-t" },
         { id: "copy-image", label: "Copy as image", icon: "image" },
@@ -734,11 +736,20 @@ const makeFileSystemOps = () => {
 
 const makeDirectoryOps = () => {
     const allowed = new Set([
-        "open", "download", "delete", "rename", "copyPath", "movePath", "share",
+        "open", "download", "delete", "rename", "copy", "cut", "copyPath", "movePath", "share",
         "share-document", "share-transfer", "share-process", "copy-real-path"
     ]);
     return [...makeFileActionOps(), ...makeFileSystemOps()].filter((item) => allowed.has(item.id));
 };
+
+const makeMultiSelectionOps = (count: number) => [
+    { id: "create-zip", label: `Create ZIP (${count})`, icon: "archive" },
+    { id: "share", label: `Share ${count} selected…`, icon: "share-network" },
+    { id: "copy", label: `Copy ${count} items`, icon: "copy" },
+    { id: "cut", label: `Cut ${count} items`, icon: "scissors" },
+    { id: "delete", label: `Delete ${count} items`, icon: "trash" },
+    { id: "clear-selection", label: "Clear selection", icon: "x" }
+];
 
 const makeBookmarkFileOps = () => [
     { id: "open", label: "Open", icon: "arrow-square-out" },
@@ -794,17 +805,24 @@ export const createItemCtxMenu = (
         const operative = getExplorerOperative(fileManager);
         const currentPath = String(operative?.path || "/");
         const bookmarkItem = Boolean(item && (isBookmarksPath(item.path) || isBookmarksPath(currentPath)));
-        const baseItems = item
-            ? bookmarkItem
-                ? entryKind(item) === "directory" ? makeBookmarkDirOps() : makeBookmarkFileOps()
-                : entryKind(item) === "directory" ? makeDirectoryOps() : [...makeFileActionOps(), ...makeFileSystemOps()]
-            : makeEmptyOps(currentPath);
+        const selectedItems = (operative?.getSelectedItems?.() ?? []) as FileEntryItem[];
+        const multiSelected = Boolean(
+            item && selectedItems.length > 1 && selectedItems.some((row) => entryKey(row) === entryKey(item))
+        );
+        const baseItems = multiSelected
+            ? makeMultiSelectionOps(selectedItems.length)
+            : item
+                ? bookmarkItem
+                    ? entryKind(item) === "directory" ? makeBookmarkDirOps() : makeBookmarkFileOps()
+                    : entryKind(item) === "directory" ? makeDirectoryOps() : [...makeFileActionOps(), ...makeFileSystemOps()]
+                : makeEmptyOps(currentPath);
         if (baseItems.length === 0) return;
 
         ev.preventDefault();
         ev.stopPropagation();
 
         const filtered = baseItems.filter((menuItem) => {
+            if (multiSelected) return true;
             if (menuItem.id === "copy-text") return isTextLikeEntry(item, item?.path || currentPath);
             if (menuItem.id === "copy-image") return isImageLikeEntry(item, item?.path || currentPath);
             return true;

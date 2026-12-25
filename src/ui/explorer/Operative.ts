@@ -26,9 +26,21 @@ import {
     copyExplorerImage,
     copyExplorerInlineText,
     copyExplorerRealPath,
+    loadExplorerFile,
     shareExplorerItem,
+    shareExplorerItems,
     shareExplorerToTarget
 } from "./share-copy";
+import { createExplorerZipArchive } from "./archive";
+import {
+    isNativeStorageAvailable,
+    nativeCopy,
+    nativeMove,
+    removeNativeStorage,
+    requestAllFilesAccess,
+    writeNativeStorageFile
+} from "./storage-bridge";
+import { entryKey } from "./utils";
 import { openBookmarkFieldsDialog } from "fl-ui/navigation/app-menu/app-actions";
 
 // OPFS helpers
@@ -162,6 +174,9 @@ const BOOKMARKS_ROOT = "/bookmarks/";
 export const isBookmarksPath = (path?: string): boolean =>
     normalizeDirectoryPath(path).startsWith(BOOKMARKS_ROOT);
 
+export const isNativeStoragePath = (path?: string): boolean =>
+    /^\/(?:sdcard|saf|saf-mounts)(?:\/|$)/i.test(normalizeDirectoryPath(path));
+
 /**
  * External ingress may target the virtual root, which is redirected to `/user/`.
  * Keep this predicate shared with the context-menu layer so Paste visibility
@@ -169,7 +184,12 @@ export const isBookmarksPath = (path?: string): boolean =>
  */
 export const canReceiveIncomingPath = (path?: string): boolean => {
     const normalized = normalizeDirectoryPath(path);
-    return isVirtualRootPath(normalized) || isWorkspacePath(normalized) || isBookmarksPath(normalized);
+    return (
+        isVirtualRootPath(normalized) ||
+        isWorkspacePath(normalized) ||
+        isBookmarksPath(normalized) ||
+        isNativeStoragePath(normalized)
+    );
 };
 
 const buildVirtualAssetPaths = (path: string): string[] => {
@@ -232,6 +252,8 @@ export class FileOperative {
     #pendingLoadPath: any = null;
     #loadWaiters: Array<(value: this) => void> = [];
     #clipboard: { items: string[]; cut?: boolean } | null = null;
+    #selected = new Set<string>();
+    #lastLoadedPath = "";
     #subscribed: any = null;
     #bookmarksInvalidationOff: (() => void) | null = null;
     #loaderDebounceTimer: any = null;
@@ -473,6 +495,85 @@ export class FileOperative {
         await writable.close();
     }
 
+    private async writeFileToDestination(file: File, destPath: string): Promise<void> {
+        if (!file) return;
+        const destination = normalizeDirectoryPath(destPath);
+        if (isNativeStoragePath(destination)) {
+            const name = String(file.name || `file-${Date.now()}`).trim() || `file-${Date.now()}`;
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            const ok = await writeNativeStorageFile(`${destination}${name}`, bytes, {
+                mimeType: file.type || "application/octet-stream"
+            });
+            if (!ok) throw new Error("write failed");
+            return;
+        }
+        await this.writeUserFile(file, destination);
+    }
+
+    /** Full virtual path for a row, preserving a trailing slash on directories. */
+    private itemFullPath(item?: FileEntryItem | null): string {
+        const own = String(item?.path || "").trim();
+        if (own) {
+            return item?.kind === "directory" && !own.endsWith("/") ? `${own}/` : own;
+        }
+        const base = String(this.path || "/");
+        const name = String(item?.name || "").trim();
+        const full = `${base.endsWith("/") ? base : `${base}/`}${name}`;
+        return item?.kind === "directory" && !full.endsWith("/") ? `${full}/` : full;
+    }
+
+    // ------------------------------------------------------------------
+    // Multi-selection
+    // ------------------------------------------------------------------
+
+    getSelectedItems(): FileEntryItem[] {
+        const raw: any = this.#entries;
+        const list: FileEntryItem[] = Array.isArray(raw) ? raw : Array.isArray(raw?.value) ? raw.value : [];
+        if (!this.#selected.size) return [];
+        return list.filter((item) => this.#selected.has(entryKey(item)));
+    }
+
+    isSelected(item: FileEntryItem): boolean {
+        return this.#selected.has(entryKey(item));
+    }
+
+    private emitSelection(): void {
+        this.dispatchEvent(new CustomEvent("selection-changed", {
+            detail: { items: this.getSelectedItems(), count: this.getSelectedItems().length },
+            bubbles: true,
+            composed: true
+        }));
+    }
+
+    toggleSelection(item: FileEntryItem, selected?: boolean): void {
+        if (!item) return;
+        const key = entryKey(item);
+        const next = selected == null ? !this.#selected.has(key) : selected;
+        if (next) this.#selected.add(key);
+        else this.#selected.delete(key);
+        this.emitSelection();
+    }
+
+    selectAll(selected = true): void {
+        const raw: any = this.#entries;
+        const list: FileEntryItem[] = Array.isArray(raw) ? raw : Array.isArray(raw?.value) ? raw.value : [];
+        this.#selected.clear();
+        if (selected) for (const item of list) this.#selected.add(entryKey(item));
+        this.emitSelection();
+    }
+
+    clearSelection(silent = false): void {
+        if (!this.#selected.size) return;
+        this.#selected.clear();
+        if (!silent) this.emitSelection();
+    }
+
+    async runSelectionAction(actionId: string): Promise<void> {
+        const first = this.getSelectedItems()[0] ?? null;
+        if (!first && actionId !== "paste") return;
+        await this.onMenuAction(first, actionId, new MouseEvent("contextmenu"));
+    }
+
     /**
      * Select files without assuming the File System Access constructors exist.
      * Some shells expose a `showOpenFilePicker` polyfill that throws while
@@ -526,9 +627,8 @@ export class FileOperative {
      */
     private incomingDestinationPath(): string | null {
         const currentPath = normalizeDirectoryPath(this.path);
-        if (canReceiveIncomingPath(currentPath) && isWorkspacePath(currentPath)) return currentPath;
-        if (isBookmarksPath(currentPath)) return currentPath;
         if (isVirtualRootPath(currentPath)) return "/user/";
+        if (canReceiveIncomingPath(currentPath)) return currentPath;
         return null;
     }
 
@@ -643,7 +743,7 @@ export class FileOperative {
         );
         if (files.length > 0) {
             for (const file of files) {
-                await this.writeUserFile(file, destination);
+                await this.writeFileToDestination(file, destination);
             }
         }
 
@@ -822,8 +922,14 @@ export class FileOperative {
         const unique = new Map<string, FileEntryItem>();
         for (const entry of entries || []) {
             if (!entry || !entry.name) continue;
-            const key = `${entry.kind}:${entry.name}`;
+            const key = entryKey(entry);
             if (!unique.has(key)) unique.set(key, entry);
+        }
+        if (this.#selected.size) {
+            const present = new Set(Array.from(unique.values()).map((entry) => entryKey(entry)));
+            for (const key of Array.from(this.#selected)) {
+                if (!present.has(key)) this.#selected.delete(key);
+            }
         }
         (this.#entries as any).value = Array.from(unique.values());
         this.dispatchEvent(new CustomEvent("entries-updated", {
@@ -831,6 +937,7 @@ export class FileOperative {
             bubbles: true,
             composed: true
         }));
+        this.emitSelection();
     }
 
     //
@@ -946,6 +1053,10 @@ export class FileOperative {
             this.#loading.value = true;
             this.#error.value = "";
             const rel = normalizeDirectoryPath(path?.value || path || this.path || "/");
+            if (rel !== this.#lastLoadedPath) {
+                this.#lastLoadedPath = rel;
+                this.#selected.clear();
+            }
             this.detachDirectoryObservers();
             if (isVirtualRootPath(rel)) {
                 this.applyEntries(this.listVirtualRootEntries());
@@ -1039,7 +1150,14 @@ export class FileOperative {
     }
 
     //
-    protected onRowClick = (item: FileEntryItem, ev: MouseEvent) => { ev.preventDefault(); void this.itemAction(item, "click"); };
+    protected onRowClick = (item: FileEntryItem, ev: MouseEvent) => {
+        ev.preventDefault();
+        if (ev.ctrlKey || ev.metaKey || ev.shiftKey) {
+            this.toggleSelection(item);
+            return;
+        }
+        void this.itemAction(item, "click");
+    };
     protected onRowDblClick = (item: FileEntryItem, ev: MouseEvent) => { ev.preventDefault(); void this.itemAction(item, "dblclick"); };
     protected onRowDragStart = (item: FileEntryItem, ev: DragEvent) => {
         if (!ev.dataTransfer) return;
@@ -1064,86 +1182,127 @@ export class FileOperative {
     //
     protected async onMenuAction(item: FileEntryItem | null, actionId: string, ev: MouseEvent) {
         try {
+            if (!actionId) return;
+            const selected = this.getSelectedItems();
+            const actionItems = item
+                ? selected.some((row) => entryKey(row) === entryKey(item))
+                    ? selected
+                    : [item]
+                : selected;
             const itemName = item?.name;
-            if (!actionId) return; const abs = (this.path || "/") + (itemName || "");
+            const abs = item ? this.itemFullPath(item) : normalizeDirectoryPath(this.path);
             // WHY: bookmarks entries carry an id-based absolute `path` from the
             // backend (`/bookmarks/<id>` or `/bookmarks/<id>/`). The path-append
-            // `abs` above is name-based and must not be used for bookmarks ops.
+            // form must not be used for bookmarks ops.
             const bmPath: string = (item as any)?.path || "";
             const bmBackend = bmPath ? this.bookmarksBackendFor(bmPath) : null;
+            const reportReadonly = (action: string, path: string) => {
+                this.dispatchEvent(new CustomEvent("readonly-blocked", {
+                    detail: { action, path },
+                    bubbles: true,
+                    composed: true
+                }));
+            };
             switch (actionId) {
-                case "delete":
-                case "rename":
-                case "movePath":
-                    if (this.readonly || isReadonlyPath(abs)) {
-                        this.dispatchEvent(new CustomEvent("readonly-blocked", {
-                            detail: { action: actionId, path: abs },
-                            bubbles: true,
-                            composed: true
-                        }));
+                case "clear-selection":
+                    this.clearSelection();
+                    break;
+                case "create-zip":
+                    await this.createZipFromItems(actionItems.length ? actionItems : item ? [item] : []);
+                    break;
+                case "delete": {
+                    const targets = actionItems.length ? actionItems : item ? [item] : [];
+                    if (!targets.length) break;
+                    const blocked = targets.find((target) => isReadonlyPath(this.itemFullPath(target)));
+                    if (this.readonly || blocked) {
+                        reportReadonly(actionId, blocked ? this.itemFullPath(blocked) : this.path);
                         break;
                     }
-                    if (actionId === "delete") {
-                        if (bmBackend?.remove) {
-                            if (globalThis.confirm?.(`Delete “${itemName || "bookmark"}”?`) !== true) break;
-                            await bmBackend.remove(bmPath, true);
+                    const label =
+                        targets.length > 1
+                            ? `Delete ${targets.length} items?`
+                            : `Delete “${targets[0].name || "item"}”?`;
+                    if (globalThis.confirm?.(label) !== true) break;
+                    for (const target of targets) {
+                        const path = this.itemFullPath(target);
+                        const bm = this.bookmarksBackendFor(path);
+                        if (bm?.remove) await bm.remove(path, true);
+                        else await this.deleteEntry(path);
+                    }
+                    this.clearSelection(true);
+                    await this.refreshList(this.path);
+                    break;
+                }
+                case "rename": {
+                    if (!item) break;
+                    if (this.readonly || isReadonlyPath(abs)) {
+                        reportReadonly(actionId, abs);
+                        break;
+                    }
+                    const next = prompt("Rename to:", itemName);
+                    if (next && next !== itemName) {
+                        if (bmBackend?.rename) {
+                            await bmBackend.rename(bmPath, next);
                         } else {
-                            const fsBackend = resolveFsBackend(abs) || (bmPath ? resolveFsBackend(bmPath) : null);
-                            const nativePath =
-                                bmPath && fsBackend && bmPath.startsWith(fsBackend.root) ? bmPath : abs;
-                            if (fsBackend?.remove && fsBackend.root !== "/user/" && fsBackend.root !== "/assets/") {
-                                if (globalThis.confirm?.(`Delete “${itemName || "item"}”?`) !== true) break;
-                                await fsBackend.remove(nativePath, true);
-                            } else if (isWorkspacePath(abs)) {
-                                await this.removeUserEntry(abs, true);
-                            } else {
-                                await remove(this.#fsRoot, abs);
+                            const backend = resolveFsBackend(abs);
+                            if (backend && typeof backend.rename === "function") {
+                                await backend.rename(abs, next);
+                            } else if (item.kind === "file") {
+                                if (isWorkspacePath(abs)) await this.renameUserFile(abs ?? "", next ?? "");
+                                else await this.renameFile(abs ?? "", next ?? "");
                             }
                         }
                         await this.refreshList(this.path);
-                        break;
-                    }
-                    if (actionId === "rename") {
-                        const next = prompt("Rename to:", itemName);
-                        if (next && next !== itemName) {
-                            if (bmBackend?.rename) {
-                                await bmBackend.rename(bmPath, next);
-                            } else if (item?.kind === "file") {
-                                if (isWorkspacePath(abs)) {
-                                    await this.renameUserFile(abs ?? "", next ?? "");
-                                } else {
-                                    await this.renameFile(abs ?? "", next ?? "");
-                                }
-                            }
-                            await this.refreshList(this.path);
-                        }
-                        break;
-                    }
-                    if (actionId === "movePath") {
-                        // WHY (final review #4): stage the source on the
-                        // internal clipboard with `cut: true` so the next
-                        // paste into a writable folder performs a move:
-                        //   - `/bookmarks/**` → `backend.move` (Chrome API)
-                        //   - `/user/**` → writeUserFile + removeUserEntry
-                        // Use the backend id-path for bookmarks so `move()`
-                        // resolves the right Chrome node; fall back to the
-                        // name-based `abs` for OPFS paths.
-                        const srcPath = bmPath || abs;
-                        this.#clipboard = { items: [srcPath], cut: true };
-                        try {
-                            await waitForClipboardFrame();
-                            await navigator.clipboard?.writeText?.(srcPath);
-                        } catch { }
-                        break;
                     }
                     break;
+                }
+                case "movePath":
+                case "cut": {
+                    const targets = actionItems.length ? actionItems : item ? [item] : [];
+                    if (!targets.length) break;
+                    const blocked = targets.find((target) => isReadonlyPath(this.itemFullPath(target)));
+                    if (this.readonly || blocked) {
+                        reportReadonly(actionId, blocked ? this.itemFullPath(blocked) : this.path);
+                        break;
+                    }
+                    const paths = targets.map((target) => this.itemFullPath(target));
+                    this.#clipboard = { items: paths, cut: true };
+                    try {
+                        await waitForClipboardFrame();
+                        await navigator.clipboard?.writeText?.(paths.join("\n"));
+                    } catch { }
+                    this.dispatchEvent(new CustomEvent("context-action", {
+                        detail: {
+                            action: actionId,
+                            item: targets[0],
+                            handled: true,
+                            message: paths.length > 1 ? `Cut ${paths.length} items` : `Cut ${targets[0].name || "item"}`
+                        }
+                    }));
+                    break;
+                }
+                case "copy": {
+                    const targets = actionItems.length ? actionItems : item ? [item] : [];
+                    if (!targets.length) break;
+                    const paths = targets.map((target) => this.itemFullPath(target));
+                    this.#clipboard = { items: paths, cut: false };
+                    try {
+                        await waitForClipboardFrame();
+                        await navigator.clipboard?.writeText?.(paths.join("\n"));
+                    } catch { }
+                    this.dispatchEvent(new CustomEvent("context-action", {
+                        detail: {
+                            action: actionId,
+                            item: targets[0],
+                            handled: true,
+                            message: paths.length > 1 ? `Copied ${paths.length} items` : `Copied ${targets[0].name || "item"}`
+                        }
+                    }));
+                    break;
+                }
                 case "new-folder": {
                     if (this.readonly || isReadonlyPath(this.path)) {
-                        this.dispatchEvent(new CustomEvent("readonly-blocked", {
-                            detail: { action: actionId, path: this.path },
-                            bubbles: true,
-                            composed: true
-                        }));
+                        reportReadonly(actionId, this.path);
                         break;
                     }
                     const destBackend = this.bookmarksBackendFor(this.path);
@@ -1160,9 +1319,16 @@ export class FileOperative {
                     } else {
                         const name = prompt("Folder name:", "New folder");
                         if (!name) break;
+                        const folder = String(name).trim();
+                        if (!folder) break;
                         if (isWorkspacePath(this.path)) {
-                            const folder = String(name).trim();
-                            if (folder) await this.getUserDirHandle(`${this.path}${folder}/`, true);
+                            await this.getUserDirHandle(`${this.path}${folder}/`, true);
+                        } else {
+                            const base = normalizeDirectoryPath(this.path);
+                            const backend = resolveFsBackend(base);
+                            if (backend && typeof backend.mkdir === "function") {
+                                await backend.mkdir(base, folder);
+                            }
                         }
                     }
                     await this.refreshList(this.path);
@@ -1207,7 +1373,7 @@ export class FileOperative {
                     break;
                 }
                 case "open":
-                    await this.itemAction(item as FileEntryItem);
+                    if (item) await this.itemAction(item);
                     break;
                 case "paste":
                     await this.requestPaste();
@@ -1221,34 +1387,43 @@ export class FileOperative {
                 case "send-transfer":
                 case "share-document":
                 case "share-transfer":
-                case "share-process": {
+                case "share-process":
+                case "share": {
                     const current = this.path || "/";
+                    const targets = actionItems.length ? actionItems : item ? [item] : [];
+                    if (!targets.length) break;
                     const target =
                         actionId === "share-document" ? "document"
                         : actionId === "share-process" ? "process"
+                        : actionId === "share" ? "system"
                         : "transfer";
-                    const result = await shareExplorerToTarget(item, current, target);
+                    const result =
+                        targets.length > 1
+                            ? await shareExplorerItems(targets, current, target)
+                            : target === "system"
+                              ? await shareExplorerItem(targets[0], current)
+                              : await shareExplorerToTarget(targets[0], current, target);
                     this.dispatchEvent(new CustomEvent("context-action", {
-                        detail: { action: actionId, item, handled: true, message: result.message }
+                        detail: { action: actionId, item: targets[0], handled: true, message: result.message }
                     }));
                     break;
                 }
-                case "share":
                 case "copy-base64":
                 case "copy-text":
                 case "copy-image":
                 case "copy-real-path":
                 case "copy-blob-url": {
+                    const target = item ?? actionItems[0] ?? null;
+                    if (!target) break;
                     const current = this.path || "/";
                     const result =
-                        actionId === "share" ? await shareExplorerItem(item, current)
-                        : actionId === "copy-base64" ? await copyExplorerBase64Url(item, current)
-                        : actionId === "copy-text" ? await copyExplorerInlineText(item, current)
-                        : actionId === "copy-image" ? await copyExplorerImage(item, current)
-                        : actionId === "copy-real-path" ? await copyExplorerRealPath(item, current)
-                        : await copyExplorerBlobUrl(item, current);
+                        actionId === "copy-base64" ? await copyExplorerBase64Url(target, current)
+                        : actionId === "copy-text" ? await copyExplorerInlineText(target, current)
+                        : actionId === "copy-image" ? await copyExplorerImage(target, current)
+                        : actionId === "copy-real-path" ? await copyExplorerRealPath(target, current)
+                        : await copyExplorerBlobUrl(target, current);
                     this.dispatchEvent(new CustomEvent("context-action", {
-                        detail: { action: actionId, item, handled: true, message: result.message }
+                        detail: { action: actionId, item: target, handled: true, message: result.message }
                     }));
                     break;
                 }
@@ -1271,25 +1446,31 @@ export class FileOperative {
                             await downloadFile(await getDirectoryHandle(this.#fsRoot, abs, { create: false }));
                         }
                     }).catch(console.warn);
-                     break;
-                case "copyPath":
-                    this.#clipboard = { items: [abs], cut: false };
+                    break;
+                case "copyPath": {
+                    const targets = actionItems.length ? actionItems : item ? [item] : [];
+                    if (!targets.length) break;
+                    const paths = targets.map((target) => this.itemFullPath(target));
+                    this.#clipboard = { items: paths, cut: false };
                     try {
                         await waitForClipboardFrame();
-                        await navigator.clipboard?.writeText?.(abs);
+                        await navigator.clipboard?.writeText?.(paths.join("\n"));
                     } catch { }
                     break;
-                case "copy":
-                    this.#clipboard = { items: [abs], cut: false };
-                    try {
-                        await waitForClipboardFrame();
-                        await navigator.clipboard?.writeText?.(abs);
-                    } catch { }
-                    break;
+                }
             }
         } catch (e: any) {
             console.warn(e);
             this.#error.value = e?.message || String(e || "");
+            const message = e?.message || String(e || "");
+            if (message && /all-files-required/i.test(message)) {
+                void requestAllFilesAccess().catch(() => false);
+            }
+            if (message) {
+                this.dispatchEvent(new CustomEvent("context-action", {
+                    detail: { action: actionId, item, handled: true, message }
+                }));
+            }
         }
     }
 
@@ -1305,6 +1486,145 @@ export class FileOperative {
             await writeFile(this.#fsRoot, this.path + newName, file);
         }
         await remove(this.#fsRoot, this.path + oldName);
+    }
+
+    // ------------------------------------------------------------------
+    // Cross-backend copy/move/delete/paste + ZIP helpers
+    // ------------------------------------------------------------------
+
+    private async deleteEntry(path: string): Promise<void> {
+        const clean = normalizeVirtualPath(path, path.endsWith("/"));
+        if (isBookmarksPath(clean)) {
+            const bm = this.bookmarksBackendFor(clean);
+            if (bm?.remove) await bm.remove(clean, true);
+            return;
+        }
+        if (isNativeStoragePath(clean)) {
+            await removeNativeStorage(clean);
+            return;
+        }
+        if (isWorkspacePath(clean)) {
+            await this.removeUserEntry(clean, true);
+            return;
+        }
+        const backend = resolveFsBackend(clean);
+        if (backend?.remove) {
+            await backend.remove(clean, true);
+            return;
+        }
+        await remove(this.#fsRoot, clean);
+    }
+
+    private async copyEntryGeneric(srcPath: string, dstPath: string, srcIsDir: boolean): Promise<void> {
+        const srcClean = normalizeVirtualPath(srcPath, srcIsDir);
+        const dstClean = normalizeVirtualPath(dstPath, srcIsDir);
+        const srcBackend = resolveFsBackend(srcClean);
+        const dstBackend = resolveFsBackend(dstClean);
+        if (!srcBackend || !dstBackend) throw new Error("No filesystem backend");
+        if (isNativeStoragePath(srcClean) && isNativeStoragePath(dstClean) && isNativeStorageAvailable()) {
+            await nativeCopy(srcClean, dstClean);
+            return;
+        }
+        if (srcIsDir) {
+            const trimmed = dstClean.replace(/\/+$/, "");
+            const slash = trimmed.lastIndexOf("/");
+            const parent = slash >= 0 ? dstClean.slice(0, slash + 1) : "/";
+            const name = trimmed.slice(slash + 1) || "folder";
+            if (typeof dstBackend.mkdir !== "function") throw new Error("Folder write unsupported");
+            await dstBackend.mkdir(parent, name);
+            const rows = (await srcBackend.list?.(srcClean).catch(() => [])) || [];
+            for (const row of rows) {
+                const childSrc = row.path || `${srcClean}${row.name}${row.kind === "directory" ? "/" : ""}`;
+                const childDst = `${dstClean}${row.name}${row.kind === "directory" ? "/" : ""}`;
+                await this.copyEntryGeneric(childSrc, childDst, row.kind === "directory");
+            }
+            return;
+        }
+        const trimmed = dstClean.replace(/\/+$/, "");
+        const slash = trimmed.lastIndexOf("/");
+        const parent = slash >= 0 ? dstClean.slice(0, slash + 1) : "/";
+        const name = trimmed.slice(slash + 1) || "file";
+        let file: File | null = null;
+        if (typeof srcBackend.readFile === "function") {
+            file = await srcBackend.readFile(srcClean).catch(() => null);
+        }
+        if (!file) {
+            file = await loadExplorerFile({ name, kind: "file" }, srcClean).catch(() => null);
+        }
+        if (!file) throw new Error(`Could not read ${name}`);
+        const typed = new File([await file.arrayBuffer()], name, {
+            type: file.type || "application/octet-stream"
+        });
+        if (typeof dstBackend.writeFile !== "function") throw new Error("File write unsupported");
+        await dstBackend.writeFile(parent, typed);
+    }
+
+    private async pasteInternalItems(sources: string[], cut: boolean, destination: string): Promise<number> {
+        const destDir = normalizeDirectoryPath(destination);
+        let count = 0;
+        for (const rawSrc of sources) {
+            const src = String(rawSrc || "").trim();
+            if (!src) continue;
+            const srcIsDir = src.endsWith("/");
+            const srcClean = normalizeVirtualPath(src, srcIsDir);
+            const trimmed = srcClean.replace(/\/+$/, "");
+            const name = trimmed.split("/").filter(Boolean).pop() || "";
+            if (!name) continue;
+            const parentSlash = trimmed.lastIndexOf("/");
+            const srcParent = parentSlash >= 0 ? normalizeDirectoryPath(trimmed.slice(0, parentSlash + 1) || "/") : "/";
+            if (srcParent === destDir) continue;
+            const destPath = `${destDir}${name}${srcIsDir ? "/" : ""}`;
+            if (isBookmarksPath(srcClean) || isBookmarksPath(destDir)) {
+                const moveBackend = this.bookmarksBackendFor(destDir);
+                if (cut && moveBackend?.move) {
+                    await moveBackend.move(srcClean, destDir);
+                    count++;
+                }
+                continue;
+            }
+            if (isNativeStoragePath(srcClean) && isNativeStoragePath(destDir) && isNativeStorageAvailable()) {
+                if (cut) await nativeMove(srcClean, destPath);
+                else await nativeCopy(srcClean, destPath);
+                count++;
+                continue;
+            }
+            await this.copyEntryGeneric(srcClean, destPath, srcIsDir);
+            if (cut) await this.deleteEntry(srcClean);
+            count++;
+        }
+        return count;
+    }
+
+    private async createZipFromItems(items: FileEntryItem[]): Promise<void> {
+        const list = (items || []).filter(Boolean);
+        if (!list.length) return;
+        const destDir = normalizeDirectoryPath(this.path || "/");
+        if (isReadonlyPath(destDir)) {
+            this.dispatchEvent(new CustomEvent("context-action", {
+                detail: { action: "create-zip", handled: true, message: "Folder is read-only" }
+            }));
+            return;
+        }
+        const now = new Date();
+        const pad = (n: number) => String(n).padStart(2, "0");
+        const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+        const name = `Archive-${stamp}.zip`;
+        const zipItems = list.map((item) => ({
+            path: this.itemFullPath(item),
+            name: item.name,
+            kind: item.kind
+        }));
+        const result = await createExplorerZipArchive(zipItems, destDir, name);
+        if (!result.ok && /all-files-required/i.test(result.message)) {
+            await requestAllFilesAccess().catch(() => false);
+        }
+        this.dispatchEvent(new CustomEvent("context-action", {
+            detail: { action: "create-zip", item: list[0], handled: true, message: result.message }
+        }));
+        if (result.ok) {
+            this.clearSelection(true);
+            await this.refreshList(this.path);
+        }
     }
 
     //
@@ -1333,7 +1653,7 @@ export class FileOperative {
             try {
                 const files = await this.pickFilesForUpload();
                 for (const file of files) {
-                    await this.writeUserFile(file, destination);
+                    await this.writeFileToDestination(file, destination);
                 }
                 await this.finishIncoming(destination);
             } catch (e) {
@@ -1356,11 +1676,8 @@ export class FileOperative {
         if (!destination) return;
         // `/bookmarks/` paste: route URI text to `createUrl`; never write bytes.
         if (isBookmarksPath(destination)) {
-            // WHY (final review #4): if the internal clipboard holds bookmarks
-            // entries staged with `cut: true` (from `movePath`), perform a real
-            // Chrome `move` into the destination folder instead of re-creating
-            // URLs from clipboard text. `backend.move` is the only way to
-            // preserve Chrome bookmark ids across a move.
+            // WHY: internal clipboard with `cut: true` performs a real Chrome
+            // bookmark move (preserves ids) instead of re-creating URLs.
             const internal = this.#clipboard;
             if (
                 internal?.cut &&
@@ -1396,6 +1713,38 @@ export class FileOperative {
             } catch (e) { console.warn(e); }
             return;
         }
+
+        // Internal clipboard wins over the system clipboard (Copy/Cut writes the
+        // path text to the system clipboard as a fallback; treating that text as
+        // file bytes was never useful on a native folder).
+        const internal = this.#clipboard;
+        if (internal && internal.items.length) {
+            try {
+                const count = await this.pasteInternalItems(internal.items, Boolean(internal.cut), destination);
+                if (internal.cut) this.#clipboard = null;
+                await this.finishIncoming(destination);
+                if (count) {
+                    this.dispatchEvent(new CustomEvent("context-action", {
+                        detail: {
+                            action: "paste",
+                            handled: true,
+                            message: internal.cut ? `Moved ${count} item(s)` : `Pasted ${count} item(s)`
+                        }
+                    }));
+                }
+            } catch (e: any) {
+                console.warn(e);
+                const message = e?.message || String(e || "paste failed");
+                if (/all-files-required/i.test(message)) {
+                    await requestAllFilesAccess().catch(() => false);
+                }
+                this.dispatchEvent(new CustomEvent("context-action", {
+                    detail: { action: "paste", handled: true, message }
+                }));
+            }
+            return;
+        }
+
         try {
             // 1. Try modern Async Clipboard API first (images, files)
             try {
@@ -1406,7 +1755,7 @@ export class FileOperative {
                     const files = await this.extractFilesFromData(clipboardItems);
                     if (files.length > 0) {
                         for (const file of files) {
-                            await this.writeUserFile(file, destination);
+                            await this.writeFileToDestination(file, destination);
                         }
                         await this.finishIncoming(destination);
                         return;
@@ -1423,36 +1772,20 @@ export class FileOperative {
                 systemText = await navigator.clipboard?.readText?.();
             } catch { }
 
-            // 3. Check internal clipboard
-            const internalItems = this.#clipboard?.items || [];
-
-            // Determine sources: Prefer internal if valid and no system text override (simple heuristic)
-            // Actually, unified handling:
             if (systemText) {
-                // Preserve text paste behavior for non-file clipboard content.
+                if (isNativeStoragePath(destination)) {
+                    const path = `${destination}clipboard-${Date.now()}.txt`;
+                    const name = path.split("/").pop() || "clipboard.txt";
+                    await this.writeFileToDestination(
+                        new File([systemText], name, { type: "text/plain" }),
+                        destination
+                    );
+                    await this.finishIncoming(destination);
+                    return;
+                }
                 await handleIncomingEntries({
                     getData: (type: string) => type === "text/plain" ? systemText : ""
                 }, destination, this.#fsRoot);
-                await this.finishIncoming(destination);
-                return;
-            }
-
-            if (internalItems.length > 0) {
-                const txt = internalItems.join("\n");
-                if (internalItems.every((x) => String(x || "").startsWith("/user/"))) {
-                    for (const src of internalItems) {
-                        const file = await readFile(this.#fsRoot, src).catch(() => null);
-                        if (isFileLike(file)) {
-                            await this.writeUserFile(file, destination);
-                            if (this.#clipboard?.cut) await this.removeUserEntry(src, true).catch(() => null);
-                        }
-                    }
-                    if (this.#clipboard?.cut) this.#clipboard = null;
-                } else {
-                    await handleIncomingEntries({
-                        getData: (type: string) => type === "text/plain" ? txt : ""
-                    }, destination, this.#fsRoot);
-                }
                 await this.finishIncoming(destination);
             }
         } catch (e) { console.warn(e); }

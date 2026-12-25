@@ -14,6 +14,7 @@ import {
     readNativeStorageFile,
     resolveNativeStorageUri,
     shareNativeStorageFile,
+    shareNativeStorageFiles,
     resolveNativeStorageRealPath,
     copyNativeStorageImage,
     writeNativeClipboardImage
@@ -60,7 +61,7 @@ export const explorerItemPath = (item: FileEntryItem | null | undefined, current
 };
 
 const isNativeVirtual = (path: string): boolean =>
-    /^\/(?:sdcard|saf)(?:\/|$)/i.test(String(path || "").trim());
+    /^\/(?:sdcard|saf|saf-mounts)(?:\/|$)/i.test(String(path || "").trim());
 
 const mapSdcardRealPath = (virtualPath: string): string => {
     const raw = String(virtualPath || "").trim();
@@ -273,6 +274,50 @@ export const shareExplorerToTarget = async (
     if (uri && (await capacitorShare({ title: name, url: uri }))) return { ok: true, message: `Shared ${name}` };
     if (await webShare({ title: name, text: path })) return { ok: true, message: `Shared ${name}` };
     return { ok: false, message: `Could not share to ${label}` };
+};
+
+/**
+ * Share several selected items at once. Native Capacitor uses ACTION_SEND_MULTIPLE
+ * (FileProvider / SAF URIs) without copying bytes through the WebView.
+ */
+export const shareExplorerItems = async (
+    items: FileEntryItem[],
+    currentPath = "/",
+    target: ExplorerShareTarget | "system" = "system"
+): Promise<ShareCopyResult> => {
+    const list = (Array.isArray(items) ? items : []).filter(Boolean);
+    if (!list.length) return { ok: false, message: "Nothing to share" };
+    if (list.length === 1) {
+        return target === "system"
+            ? shareExplorerItem(list[0], currentPath)
+            : shareExplorerToTarget(list[0], currentPath, target);
+    }
+    const paths = list.map((item) => explorerItemPath(item, currentPath));
+    const packageName = target === "system" ? "" : EXPLORER_SHARE_PACKAGES[target];
+    const label =
+        target === "system" ? "Share" : target === "document" ? "Document" : target === "process" ? "Process" : "Transfer";
+    if (isNativeStorageAvailable() && paths.every((path) => isNativeVirtual(path))) {
+        const ok = await shareNativeStorageFiles(paths, {
+            title: `${list.length} items`,
+            packageName
+        }).catch(() => false);
+        if (ok) return { ok: true, message: `Shared ${list.length} items to ${label}` };
+    }
+    const files: File[] = [];
+    for (let i = 0; i < list.length; i++) {
+        if (list[i].kind === "directory") continue;
+        const file = await loadExplorerFile(list[i], paths[i]);
+        if (file) files.push(file);
+    }
+    if (files.length) {
+        if (await webShare({ title: `${files.length} files`, files })) {
+            return { ok: true, message: `Shared ${files.length} files` };
+        }
+        if (await capacitorShare({ title: `${files.length} files`, text: files.map((file) => file.name).join("\n") })) {
+            return { ok: true, message: `Shared ${files.length} files` };
+        }
+    }
+    return { ok: false, message: `Could not share ${list.length} items to ${label}` };
 };
 
 export const shareExplorerItem = async (
