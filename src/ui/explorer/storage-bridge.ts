@@ -94,7 +94,8 @@ const withTimeout = async <T>(task: Promise<T>, ms: number, fallback: T): Promis
 
 const capacitorInvoke = async (
     channel: string,
-    payload: Record<string, unknown> = {}
+    payload: Record<string, unknown> = {},
+    timeoutMs = INVOKE_MS
 ): Promise<Record<string, unknown>> => {
     const g = globalThis as {
         __CWS_BRIDGE_PLUGIN__?: { invoke?: Function };
@@ -105,7 +106,7 @@ const capacitorInvoke = async (
     /* WHY: storage:read on the UI thread + Binder-sized data URLs never resolve — viewer stayed on Loading. */
     const r = await withTimeout(
         Promise.resolve(plugin.invoke({ channel, payload })) as Promise<Record<string, unknown> | null>,
-        INVOKE_MS,
+        timeoutMs,
         { ok: false, error: "timeout" }
     );
     const raw = (r && typeof r === "object" ? r : {}) as Record<string, unknown>;
@@ -754,6 +755,44 @@ export const openNativeStorageFile = async (
         if (!status.allFilesAccess) await requestAllFilesAccess();
     }
     return false;
+};
+
+/**
+ * WHY: Explorer "Install APK" must hand the system installer a native
+ * FileProvider URI without reading APK bytes through the WebView.
+ */
+export const installNativeStorageApk = async (
+    virtualPath: string
+): Promise<{ ok: boolean; message: string }> => {
+    if (!/\.apk$/i.test(String(virtualPath || "").trim())) {
+        return { ok: false, message: "Not an APK file" };
+    }
+    const parsed = parseNativeStoragePath(virtualPath);
+    if (!parsed) {
+        return { ok: false, message: "APK install requires /sdcard/ or SAF storage on Android" };
+    }
+    const echo = await capacitorInvoke(
+        "storage:install-apk",
+        {
+            root: parsed.root,
+            path: parsed.rel,
+            ...mountFields(parsed)
+        },
+        120_000
+    );
+    if (echo.launchedInstaller === true) {
+        return { ok: true, message: "Installer launched — confirm on the system prompt." };
+    }
+    const err = String(echo.error || "");
+    if (err === "no-bridge") {
+        return { ok: false, message: "APK install is only available in the Android app" };
+    }
+    if (/all-files-required/i.test(err)) {
+        const status = await getAllFilesStatus();
+        if (!status.allFilesAccess) await requestAllFilesAccess();
+        return { ok: false, message: "All-files access required — grant it and try again" };
+    }
+    return { ok: false, message: err || "Could not install APK" };
 };
 
 /**

@@ -733,6 +733,7 @@ const hideInAppViewerActions = (): boolean => {
 const makeFileActionOps = () => {
     return [
         { id: "open", label: "Open", icon: "function" },
+        { id: "install-apk", label: "Install APK", icon: "android-logo" },
         ...(!hideInAppViewerActions()
             ? [
                   { id: "view", label: "View", icon: "eye" },
@@ -858,6 +859,9 @@ export const createItemCtxMenu = (
 
         const filtered = baseItems.filter((menuItem) => {
             if (multiSelected) return true;
+            if (menuItem.id === "install-apk") {
+                return Boolean(item) && entryKind(item) === "file" && /\.apk$/i.test(String(item?.name || item?.path || ""));
+            }
             if (menuItem.id === "copy-text") return isTextLikeEntry(item, item?.path || currentPath);
             if (menuItem.id === "copy-image") return isImageLikeEntry(item, item?.path || currentPath);
             return true;

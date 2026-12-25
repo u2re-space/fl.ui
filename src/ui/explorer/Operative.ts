@@ -34,6 +34,7 @@ import {
 import { createExplorerZipArchive } from "./archive";
 import {
     isNativeStorageAvailable,
+    installNativeStorageApk,
     nativeCopy,
     nativeMove,
     removeNativeStorage,
@@ -1375,6 +1376,15 @@ export class FileOperative {
                 case "open":
                     if (item) await this.itemAction(item);
                     break;
+                case "install-apk": {
+                    const target = item ?? actionItems[0] ?? null;
+                    if (!target) break;
+                    const result = await installNativeStorageApk(this.itemFullPath(target));
+                    this.dispatchEvent(new CustomEvent("context-action", {
+                        detail: { action: actionId, item: target, handled: true, message: result.message }
+                    }));
+                    break;
+                }
                 case "paste":
                     await this.requestPaste();
                     break;
