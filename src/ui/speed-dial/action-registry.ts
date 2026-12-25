@@ -1517,31 +1517,46 @@ const installBuiltins = (): void => {
         if (nativePath && !isDirectory) {
             const mime = guessMimeFromHrefOrLabel(nativePath, String(meta?.description || item?.label || ""));
             if (await openNativeStorageByLinkTarget(nativePath, linkTarget, mime)) return;
+            /* WHY: pasted folder paths often lack a trailing slash; try Explorer before erroring. */
+            try {
+                const bridge = await resolveLauncherBridgeForSpeedDial();
+                const pkg = await packageForLinkTarget("explorer");
+                const deep = `space.u2re.explorer://open?path=${encodeURIComponent(nativePath)}`;
+                if (pkg && bridge?.launcherOpenUri) {
+                    const ok = await bridge.launcherOpenUri(deep, {
+                        packageName: pkg,
+                        chooser: false,
+                        title: "Open folder"
+                    });
+                    if (ok) return;
+                }
+            } catch {
+                /* web / stub */
+            }
+            if (await tryLaunchLinkTargetSku("explorer")) return;
             showError("Allow all-files access, then open again");
             return;
         }
         if (isDirectory) {
-            if (linkTarget === "explorer") {
-                try {
-                    const bridge = await resolveLauncherBridgeForSpeedDial();
-                    const pkg = await packageForLinkTarget("explorer");
-                    const deep = `space.u2re.explorer://open?path=${encodeURIComponent(path)}`;
-                    if (
-                        pkg &&
-                        bridge?.launcherOpenUri &&
-                        (await bridge.launcherOpenUri(deep, {
-                            packageName: pkg,
-                            chooser: false,
-                            title: "Open folder"
-                        }))
-                    ) {
-                        return;
-                    }
-                } catch {
-                    /* web / stub */
+            try {
+                const bridge = await resolveLauncherBridgeForSpeedDial();
+                const pkg = await packageForLinkTarget("explorer");
+                const deep = `space.u2re.explorer://open?path=${encodeURIComponent(path)}`;
+                if (
+                    pkg &&
+                    bridge?.launcherOpenUri &&
+                    (await bridge.launcherOpenUri(deep, {
+                        packageName: pkg,
+                        chooser: false,
+                        title: "Open folder"
+                    }))
+                ) {
+                    return;
                 }
-                if (await tryLaunchLinkTargetSku("explorer")) return;
+            } catch {
+                /* web / stub */
             }
+            if (await tryLaunchLinkTargetSku("explorer")) return;
             await opener?.("explorer", { path, initialPath: path } as any);
             return;
         }

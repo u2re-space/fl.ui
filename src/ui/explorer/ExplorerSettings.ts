@@ -135,9 +135,11 @@ const paintSort = (host: HTMLElement): void => {
     const by = host.querySelector("[data-explorer-sort-by]") as HTMLSelectElement | null;
     const dir = host.querySelector("[data-explorer-sort-dir]") as HTMLSelectElement | null;
     const folders = host.querySelector("[data-explorer-folders-first]") as HTMLInputElement | null;
+    const hidden = host.querySelector("[data-explorer-show-hidden]") as HTMLInputElement | null;
     if (by) by.value = prefs.sortBy;
     if (dir) dir.value = prefs.sortDir;
     if (folders) folders.checked = prefs.foldersFirst;
+    if (hidden) hidden.checked = prefs.showHidden;
 };
 
 const paintStatus = (host: HTMLElement, status: AllFilesStatus | null, note = ""): void => {
@@ -215,6 +217,12 @@ export class ExplorerSettings extends UIElement {
                         writeExplorerSort({ foldersFirst: (ev.currentTarget as HTMLInputElement).checked });
                     }} />
                     <span>Folders first</span>
+                </label>
+                <label class="explorer-settings__check">
+                    <input type="checkbox" data-explorer-show-hidden on:change=${(ev: Event) => {
+                        writeExplorerSort({ showHidden: (ev.currentTarget as HTMLInputElement).checked });
+                    }} />
+                    <span>Show hidden files (.dot)</span>
                 </label>
             </section>
             <section class="explorer-settings__card" hidden=${!native}>

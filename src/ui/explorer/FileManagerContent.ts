@@ -252,7 +252,11 @@ export class FileManagerContent extends UIElement {
 
         // WHY: Filesystem enumeration order is not stable across OPFS/FSA backends.
         // Sorting once here keeps visual order and row identity deterministic.
-        const safeEntries = sortExplorerEntries(Array.from(uniqueEntries.values()), peekExplorerSort());
+        const prefs = peekExplorerSort();
+        const sortedEntries = sortExplorerEntries(Array.from(uniqueEntries.values()), prefs);
+        const safeEntries = prefs.showHidden
+            ? sortedEntries
+            : sortedEntries.filter((entry) => !String(entry.name || "").startsWith("."));
 
         rows.replaceChildren();
         const fragment = document.createDocumentFragment();
@@ -269,8 +273,12 @@ export class FileManagerContent extends UIElement {
         const operative = this.operativeInstance;
         if (!bar || !operative) return;
         const raw: any = operative.entries;
-        const entries: FileEntryItem[] = Array.isArray(raw) ? raw : Array.isArray(raw?.value) ? raw.value : [];
-        const selected = operative.getSelectedItems();
+        const allEntries: FileEntryItem[] = Array.isArray(raw) ? raw : Array.isArray(raw?.value) ? raw.value : [];
+        const showHidden = peekExplorerSort().showHidden;
+        const entries = showHidden
+            ? allEntries
+            : allEntries.filter((entry) => !String(entry.name || "").startsWith("."));
+        const selected = operative.getSelectedItems().filter((entry) => showHidden || !String(entry.name || "").startsWith("."));
         const count = selected.length;
         bar.hidden = count === 0;
         const countEl = bar.querySelector(".fm-selection-count");

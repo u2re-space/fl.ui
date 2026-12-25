@@ -16,6 +16,8 @@ export type ExplorerSortPrefs = {
     sortBy: ExplorerSortBy;
     sortDir: SortDirection;
     foldersFirst: boolean;
+    /** Show dotfiles (names starting with `.`). Default false. */
+    showHidden: boolean;
 };
 
 export const EXPLORER_SORT_OPTIONS: Array<[ExplorerSortBy, string]> = [
@@ -69,13 +71,14 @@ export const peekExplorerSort = (): ExplorerSortPrefs => {
             return {
                 sortBy,
                 sortDir: normalizeSortDir(parsed.sortDir, defaultDirForExplorerSort(sortBy)),
-                foldersFirst: parsed.foldersFirst !== false
+                foldersFirst: parsed.foldersFirst !== false,
+                showHidden: parsed.showHidden === true
             };
         }
     } catch {
         /* private mode */
     }
-    return { sortBy: "name", sortDir: "asc", foldersFirst: true };
+    return { sortBy: "name", sortDir: "asc", foldersFirst: true, showHidden: false };
 };
 
 export const writeExplorerSort = (prefs: Partial<ExplorerSortPrefs>): ExplorerSortPrefs => {
@@ -85,7 +88,8 @@ export const writeExplorerSort = (prefs: Partial<ExplorerSortPrefs>): ExplorerSo
         sortBy,
         sortDir:
             prefs.sortDir != null ? normalizeSortDir(prefs.sortDir, defaultDirForExplorerSort(sortBy)) : cur.sortDir,
-        foldersFirst: prefs.foldersFirst != null ? Boolean(prefs.foldersFirst) : cur.foldersFirst
+        foldersFirst: prefs.foldersFirst != null ? Boolean(prefs.foldersFirst) : cur.foldersFirst,
+        showHidden: prefs.showHidden != null ? Boolean(prefs.showHidden) : cur.showHidden
     };
     try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(next));

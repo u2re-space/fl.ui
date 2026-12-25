@@ -2287,10 +2287,10 @@ const openItemEditor = (item?: SpeedDialItem, opts?: {
             workingMeta.href = next.href;
             {
                 const href = String(next.href || "").trim();
-                const nativePath = /^\/(?:sdcard|saf)(?:\/|$)/i.test(href)
+                const nativePath = /^\/(?:sdcard|saf|saf-mounts)(?:\/|$)/i.test(href)
                     ? href
                     : href.replace(/^(?:\/storage\/emulated\/0|\/mnt\/sdcard)(?=\/|$)/i, "/sdcard");
-                if (/^\/(?:sdcard|saf)(?:\/|$)/i.test(nativePath)) {
+                if (/^\/(?:sdcard|saf|saf-mounts)(?:\/|$)/i.test(nativePath)) {
                     workingMeta.path = nativePath;
                     (workingItem as SpeedDialItem & { path?: string }).path = nativePath;
                     if (!workingItem.action || workingItem.action === "open-view") {
@@ -2571,6 +2571,23 @@ export function createCtxMenu(makeView?: any) {
                                             action: "open-link",
                                             icon: "link",
                                             label: "New link",
+                                            href: "",
+                                            description: ""
+                                        }
+                                    });
+                                }
+                            },
+                            {
+                                id: "create-path-shortcut",
+                                label: "Create path shortcut",
+                                icon: "folder",
+                                action: ()=>{
+                                    openItemEditor(undefined, {
+                                        suggestedCell: guessedCell,
+                                        seed: {
+                                            action: "open-path",
+                                            icon: "folder",
+                                            label: "New path",
                                             href: "",
                                             description: ""
                                         }

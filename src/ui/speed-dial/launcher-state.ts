@@ -47,7 +47,7 @@ import {
  * (CRX boot, Explorer, SpeedDial, hardlinked copies) resolves to ONE module
  * instance — no dual PathRouter registry.
  */
-import { resolveFsBackend, subscribeFsBackendRegister } from "#fl-ui/explorer/path-router";
+import { resolveFsBackend, subscribeFsBackendRegister, toExplorerStoragePath } from "#fl-ui/explorer/path-router";
 import { defaultIconScaleForDisplay } from "./tile-icon.ts";
 
 /*
@@ -2460,22 +2460,46 @@ export const looksLikeSpeedDialShortcutJson = (raw: string): boolean => {
     );
 };
 
+const SPEED_DIAL_PATH_ROOTS = [
+    "/user",
+    "/idb",
+    "/assets",
+    "/bookmarks",
+    "/downloads",
+    "/sdcard",
+    "/saf",
+    "/saf-mounts",
+    "/desktop",
+    "/mounts"
+] as const;
+
+/** Map pasted file://, content://, /storage/emulated/0 and virtual paths to Explorer path. */
+export const normalizeSpeedDialPath = (raw: string): string => {
+    let text = String(raw || "").trim();
+    if (!text) return "";
+    if (text.startsWith("<") && text.endsWith(">")) text = text.slice(1, -1).trim();
+    try {
+        if (/^file:/i.test(text) || /^content:/i.test(text)) {
+            return toExplorerStoragePath(text, text.endsWith("/")) || "";
+        }
+        if (!text.startsWith("/") && !/^(?:sdcard|storage\/emulated\/0|mnt\/sdcard)(?:\/|$)/i.test(text)) {
+            return "";
+        }
+        return toExplorerStoragePath(text, text.endsWith("/")) || text;
+    } catch {
+        return text.startsWith("/") ? text : "";
+    }
+};
+
 /**
- * Explorer virtual paths (`/bookmarks/…`, `/user/…`, `/assets/…`).
- * WHY: drag from Explorer used to put these in `text/plain`; they are not JSON.
+ * Explorer virtual paths (`/bookmarks/…`, `/user/…`, `/assets/…`, `/sdcard/…`, SAF mounts, …).
+ * WHY: drag/paste from Explorer used to put these in `text/plain`; they are not JSON.
  */
 export const isSpeedDialVirtualPath = (raw: string): boolean => {
-    const p = String(raw || "").trim();
-    if (!p.startsWith("/") || p.includes("://") || /\s/.test(p)) return false;
-    return (
-        p === "/" ||
-        p === "/bookmarks" ||
-        p.startsWith("/bookmarks/") ||
-        p === "/user" ||
-        p.startsWith("/user/") ||
-        p === "/assets" ||
-        p.startsWith("/assets/")
-    );
+    const p = normalizeSpeedDialPath(raw);
+    if (!p || !p.startsWith("/")) return false;
+    if (p === "/") return true;
+    return SPEED_DIAL_PATH_ROOTS.some((root) => p === root || p.startsWith(`${root}/`));
 };
 
 export const parseSpeedDialItemFromVirtualPath = (
@@ -2483,7 +2507,7 @@ export const parseSpeedDialItemFromVirtualPath = (
     suggestedCell?: GridCell,
     extras?: { label?: string; href?: string; kind?: string }
 ): SpeedDialItem | null => {
-    const path = String(pathText || "").trim();
+    const path = normalizeSpeedDialPath(pathText);
     if (!isSpeedDialVirtualPath(path)) return null;
     const href = String(extras?.href || "").trim();
     const isUrl = /^https?:\/\//i.test(href);
@@ -2501,6 +2525,7 @@ export const parseSpeedDialItemFromVirtualPath = (
         path,
         ...(isUrl ? { href } : {}),
         kind: extras?.kind || (isDir ? "directory" : "file"),
+        ...(isDir ? { openLinkTarget: "explorer" } : {}),
         iconDisplay: "glyph",
         iconScale: "compact"
     };
@@ -3235,6 +3260,10 @@ export const createSpeedDialItemFromClipboard = async (suggestedCell?: GridCell)
             trimmed = trimmed.slice(1, -1).trim();
         }
 
+        if (isSpeedDialVirtualPath(trimmed)) {
+            return parseSpeedDialItemFromVirtualPath(trimmed, suggestedCell);
+        }
+
         /* tel / mailto / telegram / calendar before http(s) hostname tiles. */
         const smart = parseSpeedDialItemFromSmartText(clipboardText, suggestedCell);
         if (smart) return smart;
@@ -3243,10 +3272,6 @@ export const createSpeedDialItemFromClipboard = async (suggestedCell?: GridCell)
         const absolute = extractHttpUrlFromClipboardText(clipboardText);
         if (absolute) {
             return parseSpeedDialItemFromURL(absolute, suggestedCell);
-        }
-
-        if (isSpeedDialVirtualPath(trimmed)) {
-            return parseSpeedDialItemFromVirtualPath(trimmed, suggestedCell);
         }
 
         if (looksLikeJsonObject(clipboardText.trim()) || looksLikeJsonObject(trimmed)) {
