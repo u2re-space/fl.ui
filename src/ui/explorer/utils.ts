@@ -14,85 +14,221 @@ import type { FileEntry } from "./types";
  * Get icon name by MIME type
  */
 export const iconByMime = (mime: string | undefined, def = "file"): string => {
-    if (!mime) return def;
-    if (mime.startsWith("image/")) return "image";
-    if (mime.startsWith("audio/")) return "music";
-    if (mime.startsWith("video/")) return "video";
-    if (mime === "application/pdf") return "file-text";
-    if (mime.includes("zip") || mime.includes("7z") || mime.includes("rar")) return "file-archive";
-    if (mime.includes("json")) return "brackets-curly";
-    if (mime.includes("csv")) return "file-spreadsheet";
-    if (mime.includes("xml")) return "code";
-    if (mime.startsWith("text/")) return "file-text";
+    const m = String(mime || "").trim().toLowerCase();
+    if (!m) return def;
+    if (m === "application/vnd.android.package-archive" || m.includes("android.package")) return "android-logo";
+    if (m.startsWith("image/")) return "file-image";
+    if (m.startsWith("audio/")) return "file-audio";
+    if (m.startsWith("video/")) return "file-video";
+    if (m === "application/pdf") return "file-pdf";
+    if (m.includes("zip") || m.includes("7z") || m.includes("rar") || m.includes("tar") || m.includes("compressed")) return "file-archive";
+    if (m.includes("json")) return "brackets-curly";
+    if (m.includes("csv")) return "file-csv";
+    if (m.includes("spreadsheet") || m.includes("excel") || m.includes("ms-excel")) return "file-xls";
+    if (m.includes("wordprocessing") || m.includes("msword")) return "file-doc";
+    if (m.includes("presentation") || m.includes("powerpoint")) return "file-ppt";
+    if (m === "text/css") return "file-css";
+    if (m === "text/html" || m === "application/xhtml+xml") return "file-html";
+    if (m.includes("javascript") || m.includes("ecmascript")) return "file-js";
+    if (m.includes("typescript")) return "file-ts";
+    if (m.includes("xml")) return "file-code";
+    if (m.startsWith("text/")) return "file-text";
     return def;
 };
 
 /**
- * Extension to icon mapping
+ * Extension to icon mapping (all names exist in the Phosphor duotone set).
  */
 const EXTENSION_ICON_MAP: Record<string, string> = {
     // Documents
-    md: "file-text",
-    txt: "file-text",
+    md: "file-md",
+    markdown: "file-md",
+    mdx: "file-md",
+    txt: "file-txt",
+    text: "file-txt",
+    log: "file-txt",
     pdf: "file-pdf",
     doc: "file-doc",
     docx: "file-doc",
+    odt: "file-doc",
+    rtf: "file-doc",
+    xls: "file-xls",
+    xlsx: "file-xls",
+    ods: "file-xls",
+    csv: "file-csv",
+    tsv: "file-csv",
+    ppt: "file-ppt",
+    pptx: "file-ppt",
+    odp: "file-ppt",
 
     // Images
-    png: "file-image",
-    jpg: "file-image",
-    jpeg: "file-image",
+    png: "file-png",
+    jpg: "file-jpg",
+    jpeg: "file-jpg",
+    svg: "file-svg",
     gif: "file-image",
-    svg: "file-image",
     webp: "file-image",
+    bmp: "file-image",
+    tif: "file-image",
+    tiff: "file-image",
+    avif: "file-image",
+    heic: "file-image",
+    heif: "file-image",
+    ico: "file-image",
+    psd: "file-image",
 
-    // Code
+    // Audio / video
+    mp3: "file-audio",
+    wav: "file-audio",
+    ogg: "file-audio",
+    oga: "file-audio",
+    flac: "file-audio",
+    m4a: "file-audio",
+    aac: "file-audio",
+    opus: "file-audio",
+    wma: "file-audio",
+    mid: "file-audio",
+    midi: "file-audio",
+    mp4: "file-video",
+    mkv: "file-video",
+    mov: "file-video",
+    webm: "file-video",
+    avi: "file-video",
+    wmv: "file-video",
+    flv: "file-video",
+    m4v: "file-video",
+    "3gp": "file-video",
+    mpg: "file-video",
+    mpeg: "file-video",
+
+    // Archives / Android packages
+    zip: "file-archive",
+    tar: "file-archive",
+    gz: "file-archive",
+    tgz: "file-archive",
+    bz2: "file-archive",
+    xz: "file-archive",
+    "7z": "file-archive",
+    rar: "file-archive",
+    zst: "file-archive",
+    jar: "file-archive",
+    apk: "android-logo",
+    aab: "android-logo",
+    xapk: "android-logo",
+    apks: "android-logo",
+
+    // Code / config
     js: "file-js",
+    mjs: "file-js",
+    cjs: "file-js",
     ts: "file-ts",
+    mts: "file-ts",
+    cts: "file-ts",
     jsx: "file-jsx",
     tsx: "file-tsx",
     html: "file-html",
+    htm: "file-html",
+    xhtml: "file-html",
     css: "file-css",
     scss: "file-css",
-    json: "file-json",
+    sass: "file-css",
+    less: "file-css",
+    json: "brackets-curly",
+    jsonc: "brackets-curly",
+    json5: "brackets-curly",
+    xml: "file-code",
+    xsl: "file-code",
+    xslt: "file-code",
+    vue: "file-vue",
+    py: "file-py",
+    pyw: "file-py",
+    c: "file-c",
+    h: "file-c",
+    cpp: "file-cpp",
+    cc: "file-cpp",
+    cxx: "file-cpp",
+    hpp: "file-cpp",
+    cs: "file-c-sharp",
+    rs: "file-rs",
+    sql: "file-sql",
+    yml: "file-ini",
+    yaml: "file-ini",
+    toml: "file-ini",
+    ini: "file-ini",
+    cfg: "file-ini",
+    conf: "file-ini",
+    env: "file-ini",
+    properties: "file-ini",
+    lock: "file-lock",
+    java: "file-code",
+    kt: "file-code",
+    kts: "file-code",
+    scala: "file-code",
+    groovy: "file-code",
+    gradle: "file-code",
+    swift: "file-code",
+    go: "file-code",
+    rb: "file-code",
+    php: "file-code",
+    pl: "file-code",
+    lua: "file-code",
+    r: "file-code",
+    dart: "file-code",
+    svelte: "file-code",
+    dex: "file-code",
+    sh: "terminal",
+    bash: "terminal",
+    zsh: "terminal",
+    fish: "terminal",
+    bat: "terminal",
+    cmd: "terminal",
+    ps1: "terminal",
 
-    // Archives
-    zip: "file-zip",
-    tar: "file-zip",
-    gz: "file-zip",
-    rar: "file-zip",
-
-    // Media
-    mp3: "file-audio",
-    wav: "file-audio",
-    mp4: "file-video",
-    mov: "file-video",
-    webm: "file-video"
+    // Other common formats
+    db: "database",
+    sqlite: "database",
+    sqlite3: "database",
+    ttf: "text-aa",
+    otf: "text-aa",
+    woff: "text-aa",
+    woff2: "text-aa",
+    pem: "file-lock",
+    crt: "file-lock",
+    cer: "file-lock",
+    key: "file-lock",
+    p12: "file-lock",
+    pfx: "file-lock"
 };
 
 /**
  * Get icon name by file extension
  */
 export const getFileIcon = (filename: string): string => {
-    const ext = filename.split(".").pop()?.toLowerCase() || "";
+    const base = String(filename || "").split(/[\\/]/).pop() || "";
+    const dot = base.lastIndexOf(".");
+    const ext = dot > 0 && dot < base.length - 1 ? base.slice(dot + 1).toLowerCase() : "";
     return EXTENSION_ICON_MAP[ext] || "file";
 };
 
 /**
  * Get icon for file entry item (unified function)
  * Handles FileEntry objects and string types.
+ * Extension wins because native storage rows often have no MIME type.
  */
 export const iconFor = (item: FileEntry | string, type?: string): string => {
     // Handle string type (legacy support)
     if (typeof item === "string") {
-        return item === "directory" ? "folder" : iconByMime(type || item || "");
+        if (item === "directory") return "folder";
+        const byExt = getFileIcon(item);
+        return byExt !== "file" ? byExt : iconByMime(type || item || "", "file");
     }
 
     // Handle FileEntry object
     if (item?.kind === "directory") return "folder";
 
-    // Try MIME type first, then extension fallback
-    return iconByMime(item?.type) || getFileIcon(item?.name || "");
+    const byExt = getFileIcon(item?.name || item?.path || "");
+    if (byExt !== "file") return byExt;
+    return iconByMime(item?.type || type, "file");
 };
 
 /**
