@@ -9,6 +9,18 @@
 @use "../../design/shapes" as *;
 @use "./launcher-icon-mask";
 
+@property --cell-span-x {
+    syntax: "<number>";
+    inherits: true;
+    initial-value: 1;
+}
+
+@property --cell-span-y {
+    syntax: "<number>";
+    inherits: true;
+    initial-value: 1;
+}
+
 /*
  * Keep launcher typography close to its component contract.
  */
@@ -291,15 +303,15 @@
     /* INVARIANT: rotate widget content with the logical grid; chrome stays physical. */
     .sd-widget-host[data-widget-orient="0"] > .sd-widget,
     .sd-widget-host[data-widget-orient="2"] > .sd-widget {
-        writing-mode: horizontal-tb;
+        writing-mode: if(style(--cell-span-x <= var(--cell-span-y)): sideways-lr; else: horizontal-tb);
     }
 
     .sd-widget-host[data-widget-orient="1"] > .sd-widget {
-        writing-mode: sideways-lr;
+        writing-mode: if(style(--cell-span-x <= var(--cell-span-y)): sideways-lr; else: horizontal-tb);
     }
 
     .sd-widget-host[data-widget-orient="3"] > .sd-widget {
-        writing-mode: vertical-rl;
+        writing-mode: if(style(--cell-span-x <=var(--cell-span-y)): vertical-rl; else: horizontal-tb);
     }
 
     .sd-widget-host > :is(ui-icon, .ui-ws-item-icon-native, img[data-launcher-icon], .ui-ws-item-icon-img, .ui-ws-item-icon-mask) {
