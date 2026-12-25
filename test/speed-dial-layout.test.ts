@@ -140,3 +140,31 @@ test("resize visual span swaps to logical span on rotated orientations", () => {
     assert.deepEqual(logicalToVisualSpan([1, 2], 2), [1, 2]);
     assert.deepEqual(logicalToVisualSpan([1, 2], 3), [2, 1]);
 });
+
+test("resizing keeps the visual top-left anchored on every orientation", () => {
+    const layout: [number, number] = [4, 8];
+    const logical = [1, 1] as [number, number];
+    const span = [2, 1] as [number, number];
+
+    for (const orient of [0, 1, 2, 3] as const) {
+        const visualOrigin = logicalCellToVisualOrigin(logical, span, layout, orient);
+        const visualSpan = logicalToVisualSpan(span, orient);
+        for (const grow of [
+            [1, 0],
+            [0, 1],
+            [1, 1]
+        ] as const) {
+            const nextVisualSpan: [number, number] = [
+                visualSpan[0] + grow[0],
+                visualSpan[1] + grow[1]
+            ];
+            const nextLogicalSpan = logicalToVisualSpan(nextVisualSpan, orient);
+            const nextLogicalOrigin = visualCellToLogicalOrigin(visualOrigin, nextLogicalSpan, layout, orient);
+            assert.deepEqual(
+                logicalCellToVisualOrigin(nextLogicalOrigin, nextLogicalSpan, layout, orient),
+                visualOrigin,
+                `orient ${orient} grow ${grow.join(",")}`
+            );
+        }
+    }
+});
