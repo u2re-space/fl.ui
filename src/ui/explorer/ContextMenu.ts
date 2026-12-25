@@ -24,6 +24,8 @@ type ContextMenuEntry = {
     id: string;
     label: string;
     icon?: string;
+    /** Boolean makes the row a labeled checkbox / radio item with checked state. */
+    checked?: boolean;
     disabled?: boolean;
     danger?: boolean;
     children?: ContextMenuEntry[];
@@ -372,6 +374,32 @@ const ensureStyle = (): void => {
             color: var(--cw-menu-fg, inherit);
         }
 
+        .cw-context-menu__checkbox {
+            inline-size: 1.05rem;
+            block-size: 1.05rem;
+            box-sizing: border-box;
+            border-radius: 0.3rem;
+            border: 1.5px solid color-mix(in oklab, var(--cw-menu-fg, #fff) 45%, transparent);
+            background: transparent;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .cw-context-menu__checkbox[data-checked="true"] {
+            border-color: var(--color-primary, #5a7fff);
+            background: var(--color-primary, #5a7fff);
+        }
+
+        .cw-context-menu__checkbox[data-checked="true"]::after {
+            content: "";
+            inline-size: 0.3rem;
+            block-size: 0.58rem;
+            border: solid var(--color-on-primary, #fff);
+            border-width: 0 0.14rem 0.14rem 0;
+            transform: rotate(45deg) translate(-0.03rem, -0.05rem);
+        }
+
         .cw-context-menu__icon ui-icon {
             --icon-size: 1.125rem;
             --icon-color: var(--cw-menu-fg, currentColor);
@@ -519,14 +547,21 @@ const buildMenuElement = (
     for (const item of entries) {
         const button = document.createElement("button");
         button.type = "button";
+        const isCheck = typeof item.checked === "boolean";
         button.className = `cw-context-menu__item${item.danger ? " cw-context-menu__item--danger" : ""}`;
-        button.setAttribute("role", "menuitem");
+        button.setAttribute("role", isCheck ? "menuitemcheckbox" : "menuitem");
+        if (isCheck) button.setAttribute("aria-checked", String(item.checked));
         button.disabled = Boolean(item.disabled);
         stampContextMenuItem(button, Boolean(item.danger));
 
         const hasChildren = Boolean(item.children?.length);
+        const leading = isCheck
+            ? `<span class="cw-context-menu__checkbox" data-checked="${item.checked ? "true" : "false"}" aria-hidden="true"></span>`
+            : item.icon
+              ? `<ui-icon icon="${item.icon}"></ui-icon>`
+              : "";
         button.innerHTML = `
-            <span class="cw-context-menu__icon">${item.icon ? `<ui-icon icon="${item.icon}"></ui-icon>` : ""}</span>
+            <span class="cw-context-menu__icon">${leading}</span>
             <span class="cw-context-menu__label">${item.label}</span>
             <span class="cw-context-menu__chevron">${hasChildren ? `<ui-icon icon="caret-right"></ui-icon>` : ""}</span>
         `;

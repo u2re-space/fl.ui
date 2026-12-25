@@ -9,7 +9,7 @@ import { UIElement } from "../base/UIElement";
 
 //
 import FileManagerContent from "./FileManagerContent";
-import { closeExplorerSettings, openExplorerSettings } from "./ExplorerSettings";
+import { openExplorerMenu } from "./ExplorerMenu";
 import { toExplorerStoragePath } from "./path-router";
 
 // @ts-ignore
@@ -163,16 +163,8 @@ export class FileManager extends UIElement {
     requestPaste() { this.operative?.requestPaste?.(); }
     requestUse() { this.operative?.requestUse?.(); }
 
-    toggleSettings() {
-        const root = this.shadowRoot?.querySelector(".fm-root") as HTMLElement | null;
-        const open = Boolean(root?.querySelector("ui-explorer-settings"));
-        if (open) {
-            closeExplorerSettings();
-            root?.querySelector("ui-explorer-settings")?.remove();
-            this.operative?.refreshList?.(this.path || "/");
-            return;
-        }
-        openExplorerSettings(root);
+    openMenu(anchor?: HTMLElement | null) {
+        openExplorerMenu(anchor);
     }
 
     //
@@ -194,7 +186,10 @@ export class FileManager extends UIElement {
                 <button class="btn" title="Add" on:click=${() => requestAnimationFrame(() => self.requestUpload?.())}><ui-icon icon="upload" size="1.5rem" style="--ui-icon-padding:0px"/></button>
                 <button class="btn" title="Paste" on:click=${() => requestAnimationFrame(() => self.requestPaste?.())}><ui-icon icon="clipboard" size="1.5rem" style="--ui-icon-padding:0px"/></button>
                 <button class="btn" title="Use" on:click=${() => requestAnimationFrame(() => self.requestUse?.())}><ui-icon icon="hand-withdraw" size="1.5rem" style="--ui-icon-padding:0px"/></button>
-                <button class="btn" title="Explorer settings" on:click=${() => requestAnimationFrame(() => self.toggleSettings?.())}><ui-icon icon="gear" size="1.5rem" style="--ui-icon-padding:0px"/></button>
+                <button class="btn" title="Explorer menu" on:click=${(ev: MouseEvent) => {
+                    const anchor = ev.currentTarget as HTMLElement | null;
+                    requestAnimationFrame(() => self.openMenu?.(anchor));
+                }}><ui-icon icon="sliders-horizontal" size="1.5rem" style="--ui-icon-padding:0px"/></button>
             </div>
         </div>`
 

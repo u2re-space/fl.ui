@@ -13,7 +13,6 @@ import {
     registerCloseable
 } from "@fest-lib/lure";
 import { closeUnifiedContextMenu } from "../explorer/ContextMenu";
-import { closeExplorerSettings } from "../explorer/ExplorerSettings";
 
 type FileManagerBackHost = HTMLElement & {
     path?: string;
@@ -22,10 +21,6 @@ type FileManagerBackHost = HTMLElement & {
 
 const explorerFileManager = (): FileManagerBackHost | null =>
     document.querySelector("ui-file-manager") as FileManagerBackHost | null;
-
-const explorerSettingsEl = (): Element | null =>
-    explorerFileManager()?.shadowRoot?.querySelector("ui-explorer-settings")
-    ?? document.querySelector("ui-explorer-settings");
 
 const explorerFolderNorm = (): string => {
     const raw = String(explorerFileManager()?.path || "/").trim() || "/";
@@ -59,15 +54,6 @@ const registerExplorerFolderCloseable = (): void => {
             return true;
         }
     });
-    registerCloseable({
-        id: "explorer-settings",
-        priority: ClosePriority.PANEL,
-        isActive: () => Boolean(explorerSettingsEl()),
-        close: () => {
-            closeExplorerSettings();
-            return true;
-        }
-    });
 };
 
 /** Close menu / settings / folder. `true` = consumed (do not leave the Activity). */
@@ -75,10 +61,6 @@ export const handleNativeBackPress = (): boolean => {
     if (hasActiveCloseable() && closeHighestPriority()) return true;
     if (document.querySelector(".cw-context-menu, .cw-context-menu-layer")) {
         closeUnifiedContextMenu();
-        return true;
-    }
-    if (explorerSettingsEl()) {
-        closeExplorerSettings();
         return true;
     }
     return false;

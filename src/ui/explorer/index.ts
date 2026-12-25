@@ -10,7 +10,7 @@ export { default as FileManagerDefault } from "./FileManager";
 export { default as FileManagerContentDefault } from "./FileManagerContent";
 export { FileOperative, isBookmarksPath, canReceiveIncomingPath } from "./Operative";
 export { default as FileOperativeDefault } from "./Operative";
-export { ExplorerSettings, openExplorerSettings, closeExplorerSettings } from "./ExplorerSettings";
+export { openExplorerMenu } from "./ExplorerMenu";
 export {
     registerFsBackend,
     unregisterFsBackend,
