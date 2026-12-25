@@ -303,7 +303,7 @@
     /* INVARIANT: rotate widget content with the logical grid; chrome stays physical. */
     .sd-widget-host[data-widget-orient="0"] > .sd-widget,
     .sd-widget-host[data-widget-orient="2"] > .sd-widget {
-        writing-mode: if(style(--cell-span-x <= var(--cell-span-y)): sideways-lr; else: horizontal-tb);
+        writing-mode: if(style(--cell-span-x <= var(--cell-span-y)): vertical-rl; else: horizontal-tb);
     }
 
     .sd-widget-host[data-widget-orient="1"] > .sd-widget {
