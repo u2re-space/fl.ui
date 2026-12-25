@@ -3070,6 +3070,62 @@ export function pinSpeedDialLinkFromIntent(
     return item;
 }
 
+/**
+ * Pin a shared File as a home-screen shortcut.
+ * Prefer a real path/URI when the share carried one; otherwise keep the bytes in
+ * an object URL (same session lifetime as workspacePinFileToSpeedDial).
+ */
+export function pinSpeedDialFileFromIntent(
+    file: File,
+    opts?: { label?: string; cell?: GridCell; source?: string; href?: string; mimeType?: string }
+): SpeedDialItem | null {
+    if (!(file instanceof File)) return null;
+    const targetCell = opts?.cell ?? findNextFreeSpeedDialCell();
+    const label = String(opts?.label || file.name || "File").trim() || "File";
+    const source = String(opts?.source || "share-target");
+    const href = String(opts?.href || "").trim();
+    if (href) {
+        const linked = pinSpeedDialLinkFromIntent(
+            {
+                url: href,
+                href,
+                label,
+                mimeType: opts?.mimeType || file.type,
+                source,
+                action: "open-link"
+            },
+            targetCell
+        );
+        if (linked) return linked;
+    }
+    let blobUrl = "";
+    try {
+        blobUrl = URL.createObjectURL(file);
+    } catch {
+        return null;
+    }
+    if (!blobUrl) return null;
+    const isImage = String(file.type || "").toLowerCase().startsWith("image/");
+    const item = createStatefulItem({
+        id: generateItemId(),
+        cell: targetCell,
+        icon: isImage ? "image" : "file-text",
+        label,
+        action: "open-link"
+    });
+    ensureSpeedDialMeta(item.id, {
+        action: "open-link",
+        href: blobUrl,
+        description: label,
+        mimeType: opts?.mimeType || file.type || "application/octet-stream",
+        openLinkTarget: "external-app",
+        iconDisplay: "glyph",
+        iconScale: "compact"
+    });
+    addSpeedDialItem(item);
+    return item;
+}
+
 const guessMimeFromLabelOrHref = (label: string, href: string): string => {
     const name = `${label} ${href}`.toLowerCase();
     if (/\.txt(\b|$)/i.test(name) || /\.log(\b|$)/i.test(name) || /\.csv(\b|$)/i.test(name)) {

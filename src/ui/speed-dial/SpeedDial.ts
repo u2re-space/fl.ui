@@ -1353,24 +1353,329 @@ const applyWallpaperFromImageFile = (file: File): void => {
         });
 };
 
-/** Async Clipboard API fallback when paste event has empty `clipboardData` image slots. */
+const isCapacitorNativeHost = (): boolean => {
+    try {
+        const c = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+        return typeof c?.isNativePlatform === "function" && Boolean(c.isNativePlatform());
+    } catch {
+        return false;
+    }
+};
+
+const base64ToBytes = (raw: string): Uint8Array | null => {
+    try {
+        const cleaned = String(raw || "").replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+        if (!cleaned) return null;
+        const padded = cleaned + "=".repeat((4 - (cleaned.length % 4)) % 4);
+        const bin = atob(padded);
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return out.length ? out : null;
+    } catch {
+        return null;
+    }
+};
+
+const imageExtForMime = (mime: string): string => {
+    const m = String(mime || "").toLowerCase();
+    if (m.includes("jpeg") || m.includes("jpg")) return "jpg";
+    if (m.includes("webp")) return "webp";
+    if (m.includes("gif")) return "gif";
+    if (m.includes("bmp")) return "bmp";
+    if (m.includes("avif")) return "avif";
+    if (m.includes("svg")) return "svg";
+    return "png";
+};
+
+const wallpaperFileName = (mime: string, prefix = "wallpaper"): string =>
+    `${prefix}-${Date.now()}.${imageExtForMime(mime)}`;
+
+const base64ImageMime = (raw: string): string => {
+    const s = String(raw || "").replace(/\s+/g, "");
+    if (!s) return "";
+    if (s.startsWith("iVBORw0KGgo")) return "image/png";
+    if (s.startsWith("/9j/")) return "image/jpeg";
+    if (s.startsWith("R0lGOD")) return "image/gif";
+    if (s.startsWith("UklGR")) return "image/webp";
+    if (s.startsWith("Qk")) return "image/bmp";
+    if (s.startsWith("AAAAIGZ0eXBhdmlm")) return "image/avif";
+    return "";
+};
+
+const imageFileFromDataUrl = async (raw: string, name?: string): Promise<File | null> => {
+    const text = String(raw || "").trim();
+    if (!/^data:image\//i.test(text)) return null;
+    const comma = text.indexOf(",");
+    if (comma < 0) return null;
+    const meta = text.slice(5, comma);
+    const mime = String(meta.split(";")[0] || "image/png").trim().toLowerCase() || "image/png";
+    const payload = text.slice(comma + 1);
+    let bytes: Uint8Array | null = null;
+    if (/;base64(?:;|$)/i.test(meta)) {
+        bytes = base64ToBytes(payload);
+    } else {
+        try {
+            bytes = new TextEncoder().encode(decodeURIComponent(payload));
+        } catch {
+            bytes = null;
+        }
+    }
+    if (!bytes?.length) return null;
+    return new File([bytes], name || wallpaperFileName(mime), { type: mime });
+};
+
+const isLocalImagePathLike = (raw: string): boolean => {
+    const s = String(raw || "").trim();
+    if (!s) return false;
+    if (/^(?:content|file):/i.test(s)) return true;
+    if (/^\/(?:sdcard|saf|saf-mounts|storage\/emulated\/0|mnt\/sdcard)(?:\/|$)/i.test(s)) return true;
+    if (/^(?:sdcard|storage\/emulated\/0|mnt\/sdcard)(?:\/|$)/i.test(s)) return true;
+    return /^[A-Za-z]:[\\/]/.test(s);
+};
+
+const extractImagePathCandidate = (raw: string): string => {
+    const lines = String(raw || "")
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+    for (const line of lines) {
+        let candidate = line;
+        if (candidate.startsWith("<") && candidate.endsWith(">")) candidate = candidate.slice(1, -1).trim();
+        if ((candidate.startsWith('"') && candidate.endsWith('"')) || (candidate.startsWith("'") && candidate.endsWith("'"))) {
+            candidate = candidate.slice(1, -1).trim();
+        }
+        if (isLocalImagePathLike(candidate)) return candidate;
+    }
+    return "";
+};
+
+const imageFileFromLocalPath = async (rawPath: string): Promise<File | null> => {
+    const candidate = extractImagePathCandidate(rawPath);
+    if (!candidate) return null;
+    try {
+        const bridge = await import("fl-ui/explorer/storage-bridge");
+        if (/^(?:content|file):/i.test(candidate)) {
+            const fromUri = await bridge.readNativeStorageUri(candidate);
+            if (fromUri) return fromUri;
+        }
+        const virtual = bridge.toNativeStorageVirtualPath(candidate);
+        if (virtual) {
+            const fromPath = await bridge.readNativeStorageFile(virtual);
+            if (fromPath) return fromPath;
+        }
+    } catch (error) {
+        console.warn("[speed-dial] clipboard image path read failed", error);
+    }
+    return null;
+};
+
+const imageFileFromClipboardText = async (
+    raw: string,
+    opts?: { mimeHint?: string; name?: string }
+): Promise<File | null> => {
+    let text = String(raw || "").trim();
+    if (!text) return null;
+    if ((text.startsWith("<") && text.endsWith(">")) || (text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'"))) {
+        text = text.slice(1, -1).trim();
+    }
+    const dataAt = text.toLowerCase().indexOf("data:image/");
+    if (dataAt >= 0) {
+        const tail = text.slice(dataAt);
+        const stop = tail.search(/[\s"'<>]/);
+        const dataUrl = stop > 0 ? tail.slice(0, stop) : tail;
+        const fromData = await imageFileFromDataUrl(dataUrl, opts?.name);
+        if (fromData) return fromData;
+    }
+    const srcMatch = text.match(/(?:src|href)\s*=\s*["']([^"']+)["']/i);
+    if (srcMatch?.[1] && isLocalImagePathLike(srcMatch[1])) {
+        const fromSrc = await imageFileFromLocalPath(srcMatch[1]);
+        if (fromSrc) return fromSrc;
+    }
+    const compact = text.replace(/\s+/g, "");
+    if (/^[A-Za-z0-9+/=]+$/.test(compact)) {
+        const hinted = String(opts?.mimeHint || "").toLowerCase().startsWith("image/")
+            ? String(opts?.mimeHint).toLowerCase()
+            : "";
+        const mime = base64ImageMime(compact) || hinted;
+        if (mime) {
+            const bytes = base64ToBytes(compact);
+            if (bytes?.length) {
+                return new File([bytes], opts?.name || wallpaperFileName(mime), { type: mime });
+            }
+        }
+    }
+    if (isLocalImagePathLike(text)) {
+        return imageFileFromLocalPath(text);
+    }
+    return null;
+};
+
+/** Web Async Clipboard API: image blobs plus text data URL / raw base64 / local path. */
 const readImageFileFromClipboardApi = async (): Promise<File | null> => {
     try {
         const read = navigator.clipboard?.read;
-        if (typeof read !== "function") return null;
-        const items = await read.call(navigator.clipboard);
-        for (const item of items || []) {
-            const type = item.types?.find?.((t) => String(t).toLowerCase().startsWith("image/"));
-            if (!type) continue;
-            const blob = await item.getType(type);
-            if (!blob) continue;
-            const ext = type.includes("jpeg") || type.includes("jpg") ? "jpg" : type.includes("webp") ? "webp" : "png";
-            return new File([blob], `wallpaper-${Date.now()}.${ext}`, { type: blob.type || type });
+        if (typeof read === "function") {
+            const items = await read.call(navigator.clipboard);
+            for (const item of items || []) {
+                const types = Array.from(item.types || []);
+                const imageType = types.find((t) => String(t).toLowerCase().startsWith("image/"));
+                if (imageType) {
+                    const blob = await item.getType(imageType);
+                    if (blob) {
+                        const mime = blob.type || imageType;
+                        return new File([blob], wallpaperFileName(mime), { type: mime });
+                    }
+                }
+                for (const type of types) {
+                    if (!/^text\//i.test(type)) continue;
+                    try {
+                        const blob = await item.getType(type);
+                        const text = await blob.text();
+                        const fromText = await imageFileFromClipboardText(text);
+                        if (fromText) return fromText;
+                    } catch {
+                        /* try next representation */
+                    }
+                }
+            }
         }
     } catch (e) {
         console.warn("[speed-dial] clipboard.read image failed", e);
     }
+    try {
+        if (typeof navigator.clipboard?.readText === "function") {
+            const text = await navigator.clipboard.readText();
+            const fromText = await imageFileFromClipboardText(text);
+            if (fromText) return fromText;
+        }
+    } catch (e) {
+        console.warn("[speed-dial] clipboard.readText image failed", e);
+    }
     return null;
+};
+
+/** Capacitor Clipboard plugin read (`{ value, type }`) — image data URL/base64 or local path. */
+const readImageFileFromCapacitorClipboard = async (): Promise<File | null> => {
+    if (!isCapacitorNativeHost()) return null;
+    const candidates: Array<{ value?: string; type?: string } | null> = [];
+    try {
+        const plugin = (globalThis as {
+            Capacitor?: { Plugins?: { Clipboard?: { read?: () => Promise<{ value?: string; type?: string }> } } };
+        }).Capacitor?.Plugins?.Clipboard;
+        if (typeof plugin?.read === "function") {
+            candidates.push(await plugin.read());
+        }
+    } catch {
+        /* plugin optional */
+    }
+    const packages = ["@supernotes/capacitor-clipboard", "@capacitor/clipboard"] as const;
+    for (const pkg of packages) {
+        try {
+            const mod = (await import(/* @vite-ignore */ pkg)) as {
+                Clipboard?: { read?: () => Promise<{ value?: string; type?: string }> };
+            };
+            if (typeof mod?.Clipboard?.read === "function") {
+                candidates.push(await mod.Clipboard.read());
+            }
+        } catch {
+            /* package not installed in this shell */
+        }
+    }
+    for (const result of candidates) {
+        if (!result) continue;
+        const value = String(result.value || "").trim();
+        if (!value) continue;
+        const type = String(result.type || "").trim();
+        const fromValue = await imageFileFromClipboardText(value, {
+            mimeHint: type.toLowerCase().startsWith("image/") ? type : undefined,
+            name: wallpaperFileName(type.startsWith("image/") ? type : "image/png")
+        });
+        if (fromValue) return fromValue;
+        const fromPath = await imageFileFromLocalPath(value);
+        if (fromPath) return fromPath;
+    }
+    return null;
+};
+
+/** CwsBridge `clipboard:read-local` (launcher APK): text/base64/uri/mime from Android ClipData. */
+const readImageFileFromCwsBridgeClipboard = async (): Promise<File | null> => {
+    if (!isCapacitorNativeHost()) return null;
+    try {
+        const { invokeCwsNative } = await import("com/routing/native/cws-bridge");
+        const result = await invokeCwsNative("clipboard:read-local", {});
+        const echo = (result?.echo && typeof result.echo === "object")
+            ? (result.echo as Record<string, unknown>)
+            : (result as unknown as Record<string, unknown>);
+        const mime = String(echo?.mime || echo?.type || "").trim();
+        const values = [echo?.data, echo?.value, echo?.text, echo?.uri, echo?.url]
+            .map((v) => String(v ?? "").trim())
+            .filter(Boolean);
+        for (const value of values) {
+            const file = await imageFileFromClipboardText(value, {
+                mimeHint: mime.toLowerCase().startsWith("image/") ? mime : undefined
+            });
+            if (file) return file;
+        }
+    } catch {
+        /* web / no bridge */
+    }
+    return null;
+};
+
+/**
+ * Read a wallpaper image from clipboard:
+ * ClipboardEvent data → Capacitor Clipboard API / CwsBridge → Web Clipboard API →
+ * data URL / raw base64 text → real local path (Capacitor storage bridge).
+ */
+const readWallpaperImageFromClipboard = async (event?: ClipboardEvent | null): Promise<File | null> => {
+    const transfer = event?.clipboardData;
+    if (transfer) {
+        const fromTransfer = extractImageFileFromTransfer(transfer);
+        if (fromTransfer) return fromTransfer;
+        for (const type of ["text/plain", "text/html", "text/uri-list"]) {
+            const text = String(transfer.getData(type) || "").trim();
+            if (!text) continue;
+            const fromText = await imageFileFromClipboardText(text);
+            if (fromText) return fromText;
+        }
+    }
+    if (isCapacitorNativeHost()) {
+        const fromBridge = await readImageFileFromCwsBridgeClipboard();
+        if (fromBridge) return fromBridge;
+        const fromCap = await readImageFileFromCapacitorClipboard();
+        if (fromCap) return fromCap;
+    }
+    const fromWeb = await readImageFileFromClipboardApi();
+    if (fromWeb) return fromWeb;
+    try {
+        const hook = (globalThis as Record<string, unknown>).__CWSP_READ_CLIPBOARD_TEXT__;
+        if (typeof hook === "function") {
+            const value = await (hook as () => Promise<unknown>)();
+            if (typeof value === "string" && value.trim()) {
+                const fromHook = await imageFileFromClipboardText(value);
+                if (fromHook) return fromHook;
+            }
+        }
+    } catch {
+        /* hook optional */
+    }
+    return null;
+};
+
+const pasteWallpaperFromClipboard = async (event?: ClipboardEvent | null): Promise<boolean> => {
+    try {
+        const file = await readWallpaperImageFromClipboard(event);
+        if (!file) {
+            showError("Clipboard does not contain an image or image path");
+            return false;
+        }
+        applyWallpaperFromImageFile(file);
+        return true;
+    } catch (e) {
+        console.warn("[speed-dial] paste wallpaper failed", e);
+        showError("Failed to paste wallpaper");
+        return false;
+    }
 };
 
 const parseUrlFromHtml = (html?: string | null): string | null => {
@@ -1857,12 +2162,12 @@ const handleWallpaperDropOrPaste = (event: DragEvent | ClipboardEvent) => {
     }
 
     if (isPaste) {
-        // Clipboard API image fallback (some hosts omit image from clipboardData).
+        // Clipboard API / Capacitor / path fallback (some hosts omit image from clipboardData).
         event.preventDefault();
         event.stopPropagation();
         void (async () => {
             if (!droppedOnItem) {
-                const apiImage = await readImageFileFromClipboardApi();
+                const apiImage = await readWallpaperImageFromClipboard(event as ClipboardEvent);
                 if (apiImage) {
                     const policyEv = new CustomEvent("cwsp:shell-image-open", {
                         bubbles: true,
@@ -2445,6 +2750,14 @@ export function createCtxMenu(makeView?: any) {
                         action: pasteSpeedDialItemAction(guessedCell)
                     },
                     {
+                        id: "paste-wallpaper",
+                        label: "Paste as Wallpaper",
+                        icon: "image",
+                        action: () => {
+                            void pasteWallpaperFromClipboard();
+                        }
+                    },
+                    {
                         id: "actions",
                         label: "Actions",
                         icon: "dots-three",
@@ -2638,6 +2951,14 @@ export function createCtxMenu(makeView?: any) {
                         action: pasteSpeedDialItemAction(guessedCell)
                     },
                     {
+                        id: "paste-wallpaper-root",
+                        label: "Paste as Wallpaper",
+                        icon: "image",
+                        action: () => {
+                            void pasteWallpaperFromClipboard();
+                        }
+                    },
+                    {
                         id: "open",
                         label: "Open",
                         icon: "squares-four",
@@ -2678,6 +2999,14 @@ export function createCtxMenu(makeView?: any) {
                         action: () => {},
                         children: [
                             { id: "change-wallpaper", label: "Change wallpaper", icon: "image", action: pickWallpaper },
+                            {
+                                id: "paste-wallpaper-menu",
+                                label: "Paste as Wallpaper",
+                                icon: "clipboard",
+                                action: () => {
+                                    void pasteWallpaperFromClipboard();
+                                }
+                            },
                             { id: "wallpaper-framing", label: "Position & scale", icon: "frame-corners", action: () => { void adjustWallpaperLayout(); } }
                         ]
                     },
