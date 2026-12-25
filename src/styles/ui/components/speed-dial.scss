@@ -288,6 +288,21 @@
         filter: none !important;
     }
 
+    /* INVARIANT: widget content/chrome share the logical grid orientation. */
+    :where(
+    .sd-widget-host[data-widget-orient="0"],
+    .sd-widget-host[data-widget-orient="2"]) /*> .sd-widget*/ {
+        writing-mode: horizontal-tb;
+    }
+
+    .sd-widget-host[data-widget-orient="1"] /*> .sd-widget*/ {
+        writing-mode: sideways-lr;
+    }
+
+    .sd-widget-host[data-widget-orient="3"] > /*.sd-widget*/ {
+        writing-mode: vertical-rl;
+    }
+
     .sd-widget-host > :is(ui-icon, .ui-ws-item-icon-native, img[data-launcher-icon], .ui-ws-item-icon-img, .ui-ws-item-icon-mask) {
         display: none !important;
     }
@@ -612,6 +627,11 @@
             pointer-events: none;
             z-index: 3;
         }
+
+        .speed-dial-grid--turn-ghost,
+        .speed-dial-grid--turn-ghost * {
+            pointer-events: none !important;
+        }
     }
 
     /* Suppress UA focus ring on orient host (`tabIndex` + programmatic focus for paste). */
@@ -785,8 +805,16 @@
                 --tile-size: 100%;
                 /* WHY: gridbox locks origin at 50% — wide search scales/settles around the middle. */
                 transform-origin: var(--sd-grab-ox, 50%) var(--sd-grab-oy, 50%) !important;
-                grid-column: clamp(1, calc(1 + round(nearest, var(--cs-grid-c, 0), 1)), 16) / span var(--cell-span-x, 1) !important;
-                grid-row: clamp(1, calc(1 + round(nearest, var(--cs-grid-r, 0), 1)), 16) / span var(--cell-span-y, 1) !important;
+
+                @media screen and (orientation: landscape) {
+                    grid-column: clamp(1, calc(1 + round(nearest, var(--cs-grid-c, 0), 1)), 16) / span var(--cell-span-y, 1) !important;
+                    grid-row: clamp(1, calc(1 + round(nearest, var(--cs-grid-r, 0), 1)), 16) / span var(--cell-span-x, 1) !important;
+                }
+
+                @media screen and (orientation: portrait) {
+                    grid-column: clamp(1, calc(1 + round(nearest, var(--cs-grid-c, 0), 1)), 16) / span var(--cell-span-x, 1) !important;
+                    grid-row: clamp(1, calc(1 + round(nearest, var(--cs-grid-r, 0), 1)), 16) / span var(--cell-span-y, 1) !important;
+                }
             }
 
             &.ui-ws-item-icon {
@@ -1894,6 +1922,23 @@
         color: var(--sd-editor-muted);
         text-align: center;
         user-select: none;
+    }
+
+    .speed-dial-editor.wallpaper-composer .wallpaper-composer__toggle {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.5rem;
+        font-size: 0.82rem;
+        color: var(--sd-editor-ink);
+        cursor: pointer;
+        user-select: none;
+    }
+
+    .speed-dial-editor.wallpaper-composer .wallpaper-composer__toggle input {
+        accent-color: var(--sd-editor-accent);
+        margin: 0;
+        cursor: pointer;
     }
 }
 

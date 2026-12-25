@@ -212,25 +212,158 @@ const prefersReducedMotion = (): boolean => {
     }
 };
 
-const workspaceTurnTargets = (): HTMLElement[] => {
-    const root =
+type WorkspaceTurnState = {
+    token: number;
+    root: HTMLElement;
+    targets: HTMLElement[];
+    ghosts: HTMLElement[];
+    animations: Animation[];
+};
+
+let workspaceTurnSeq = 0;
+const activeWorkspaceTurns = new WeakMap<HTMLElement, WorkspaceTurnState>();
+
+const resolveWorkspaceTurnRoot = (): HTMLElement | null => {
+    if (typeof document === "undefined") return null;
+    return (
         document.querySelector<HTMLElement>(".speed-dial-root") ||
-        document.getElementById("home");
+        document.getElementById("home")
+    );
+};
+
+const workspaceTurnTargets = (root: HTMLElement | null): HTMLElement[] => {
     if (!root) return [];
-    const grids = [...root.querySelectorAll<HTMLElement>(".speed-dial-grid")];
+    const grids = [...root.querySelectorAll<HTMLElement>(".speed-dial-grid")].filter(
+        (grid) => !grid.classList.contains("speed-dial-grid--turn-ghost") && !grid.closest(".speed-dial-grid--turn-ghost")
+    );
     return grids.length ? grids : [root];
 };
 
-const clearWorkspaceTurnGhosts = (root?: HTMLElement | null): void => {
-    const scope = root || (typeof document !== "undefined" ? document : null);
-    if (!scope?.querySelectorAll) return;
-    scope.querySelectorAll(".speed-dial-grid--turn-ghost").forEach((node) => node.remove());
-    scope.querySelectorAll<HTMLElement>("[data-ws-turning]").forEach((el) => {
-        delete el.dataset.wsTurning;
-        el.querySelectorAll<HTMLElement>(".speed-dial-grid").forEach((grid) => {
-            grid.style.opacity = "";
-        });
+const stopWorkspaceTurn = (root: HTMLElement | null): void => {
+    if (!root) return;
+    const prev = activeWorkspaceTurns.get(root);
+    if (prev) {
+        activeWorkspaceTurns.delete(root);
+        for (const anim of prev.animations) {
+            try {
+                anim.cancel();
+            } catch {
+                /* ignore */
+            }
+        }
+        for (const ghost of prev.ghosts) ghost.remove();
+        for (const el of prev.targets) {
+            el.style.opacity = "";
+            el.style.removeProperty("transform");
+            el.style.removeProperty("transition");
+        }
+    }
+    root.querySelectorAll<HTMLElement>(".speed-dial-grid--turn-ghost").forEach((node) => node.remove());
+    if (root.dataset.wsTurning) delete root.dataset.wsTurning;
+    root.querySelectorAll<HTMLElement>(".speed-dial-grid").forEach((grid) => {
+        if (grid.style.opacity) grid.style.opacity = "";
     });
+};
+
+/**
+ * Clone outgoing tiles, then return a closer that turns the new page in.
+ * WHY: snapshot apply stays synchronous so rapid A→C clicks never persist the wrong page.
+ */
+const beginWorkspacePageTurn = (direction: number): (() => void) => {
+    const root = resolveWorkspaceTurnRoot();
+    stopWorkspaceTurn(root);
+    const targets = workspaceTurnTargets(root);
+    if (!root || !targets.length || prefersReducedMotion() || typeof targets[0].animate !== "function") {
+        return () => undefined;
+    }
+    const dir = direction < 0 ? -1 : 1;
+    const outDeg = `${-88 * dir}deg`;
+    const inDeg = `${88 * dir}deg`;
+    const outX = `${-18 * dir}%`;
+    const inX = `${18 * dir}%`;
+    const token = ++workspaceTurnSeq;
+    root.dataset.wsTurning = dir > 0 ? "next" : "prev";
+    const ghosts: HTMLElement[] = [];
+    const animations: Animation[] = [];
+    for (const el of targets) {
+        const ghost = el.cloneNode(true) as HTMLElement;
+        ghost.classList.add("speed-dial-grid--turn-ghost");
+        ghost.removeAttribute("id");
+        ghost.querySelectorAll("[id]").forEach((node) => node.removeAttribute("id"));
+        ghost.dataset.wsGhost = "1";
+        ghost.setAttribute("aria-hidden", "true");
+        ghost.style.opacity = "1";
+        ghost.style.pointerEvents = "none";
+        try {
+            el.parentElement?.moveBefore(ghost, el.nextSibling);
+        } catch {
+            el.parentElement?.insertBefore(ghost, el.nextSibling);
+        }
+        el.style.opacity = "0";
+        ghosts.push(ghost);
+        try {
+            animations.push(
+                ghost.animate(
+                    [
+                        { transform: "translateX(0) rotateY(0deg)", opacity: 1 },
+                        { transform: `translateX(${outX}) rotateY(${outDeg})`, opacity: 0 }
+                    ],
+                    { duration: 180, easing: "cubic-bezier(.4, 0, .2, 1)", fill: "forwards" }
+                )
+            );
+        } catch {
+            /* WAAPI unavailable for this node */
+        }
+    }
+    const turn: WorkspaceTurnState = { token, root, targets, ghosts, animations };
+    activeWorkspaceTurns.set(root, turn);
+    const finishCleanup = (): void => {
+        if (activeWorkspaceTurns.get(root)?.token !== token) return;
+        activeWorkspaceTurns.delete(root);
+        for (const anim of turn.animations) {
+            try {
+                anim.cancel();
+            } catch {
+                /* ignore */
+            }
+        }
+        for (const el of targets) {
+            el.style.opacity = "";
+            el.style.removeProperty("transform");
+            el.style.removeProperty("transition");
+        }
+        for (const ghost of ghosts) ghost.remove();
+        delete root.dataset.wsTurning;
+    };
+    return () => {
+        if (activeWorkspaceTurns.get(root)?.token !== token) return;
+        const incoming: Animation[] = [];
+        for (const el of targets) {
+            el.style.opacity = "";
+            try {
+                const anim = el.animate(
+                    [
+                        { transform: `translateX(${inX}) rotateY(${inDeg})`, opacity: 0.2 },
+                        { transform: "translateX(0) rotateY(0deg)", opacity: 1 }
+                    ],
+                    { duration: 220, easing: "cubic-bezier(.22, 1, .36, 1)", fill: "both" }
+                );
+                incoming.push(anim);
+                turn.animations.push(anim);
+            } catch {
+                /* WAAPI unavailable for this node */
+            }
+        }
+        if (!incoming.length) {
+            finishCleanup();
+            return;
+        }
+        const done = Promise.all(incoming.map((anim) => anim.finished.catch(() => undefined)));
+        const watchdog = new Promise<void>((resolve) => {
+            setTimeout(resolve, 500);
+        });
+        void Promise.race([done, watchdog]).then(finishCleanup);
+    };
 };
 
 /**
@@ -253,68 +386,6 @@ export const cloneSpeedDialItemToWorkspace = (item: SpeedDialItem, targetId: str
     cat.snapshots[targetId] = snap;
     writeCatalog(cat);
     return true;
-};
-
-/**
- * Clone outgoing tiles, then return a closer that turns the new page in.
- * WHY: snapshot apply stays synchronous so rapid A→C clicks never persist the wrong page.
- */
-const beginWorkspacePageTurn = (direction: number): (() => void) => {
-    const targets = workspaceTurnTargets();
-    const root = targets[0]?.closest<HTMLElement>(".speed-dial-root") || targets[0] || null;
-    clearWorkspaceTurnGhosts(root);
-    if (!targets.length || prefersReducedMotion() || typeof targets[0].animate !== "function") {
-        return () => undefined;
-    }
-    const dir = direction < 0 ? -1 : 1;
-    const outDeg = `${-88 * dir}deg`;
-    const inDeg = `${88 * dir}deg`;
-    const outX = `${-18 * dir}%`;
-    const inX = `${18 * dir}%`;
-    const turnRoot = root || targets[0];
-    turnRoot.dataset.wsTurning = dir > 0 ? "next" : "prev";
-    const ghosts: HTMLElement[] = [];
-    for (const el of targets) {
-        const ghost = el.cloneNode(true) as HTMLElement;
-        ghost.classList.add("speed-dial-grid--turn-ghost");
-        ghost.dataset.wsGhost = "1";
-        ghost.setAttribute("aria-hidden", "true");
-        try {
-            el.parentElement?.moveBefore(ghost, el.nextSibling);
-        } catch(e) {
-            el.parentElement?.insertBefore(ghost, el.nextSibling);
-        };
-        el.style.opacity = "0";
-        ghosts.push(ghost);
-        ghost.animate(
-            [
-                { transform: "translateX(0) rotateY(0deg)", opacity: 1 },
-                { transform: `translateX(${outX}) rotateY(${outDeg})`, opacity: 0 }
-            ],
-            { duration: 180, easing: "cubic-bezier(.4, 0, .2, 1)", fill: "forwards" }
-        );
-    }
-    const finishCleanup = (): void => {
-        for (const el of targets) el.style.opacity = "";
-        for (const ghost of ghosts) ghost.remove();
-        delete turnRoot.dataset.wsTurning;
-    };
-    return () => {
-        const incoming = targets.map((el) =>
-            el.animate(
-                [
-                    { transform: `translateX(${inX}) rotateY(${inDeg})`, opacity: 0.2 },
-                    { transform: "translateX(0) rotateY(0deg)", opacity: 1 }
-                ],
-                { duration: 220, easing: "cubic-bezier(.22, 1, .36, 1)", fill: "none" }
-            )
-        );
-        const done = Promise.all(incoming.map((anim) => anim.finished.catch(() => undefined)));
-        const watchdog = new Promise<void>((resolve) => {
-            setTimeout(resolve, 500);
-        });
-        void Promise.race([done, watchdog]).then(finishCleanup);
-    };
 };
 
 /**

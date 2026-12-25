@@ -13,9 +13,12 @@ import {
     logicalToVisualSpan,
     normalizeOrient,
     pointToLogicalCell,
+    pointToVisualCell,
     relocateItemsToLayout,
+    visualCellToLogicalOrigin,
     visualLayout,
-    visualToLogicalCell
+    visualToLogicalCell,
+    widgetResizeDeltaToLogicalDelta
 } from "../src/ui/speed-dial/layout.ts";
 
 test("normalizes orient values to the four supported rotations", () => {
@@ -36,7 +39,7 @@ test("maps every logical cell to the expected visual cell", () => {
     const layout: [number, number] = [4, 8];
 
     assert.deepEqual(logicalToVisualCell([1, 2], layout, 0), [1, 2]);
-    assert.deepEqual(logicalToVisualCell([1, 2], layout, 1), [2, 1]);
+    assert.deepEqual(logicalToVisualCell([1, 2], layout, 1), [2, 2]);
     assert.deepEqual(logicalToVisualCell([1, 2], layout, 2), [2, 5]);
     assert.deepEqual(logicalToVisualCell([1, 2], layout, 3), [5, 1]);
 });
@@ -59,7 +62,7 @@ test("hit testing returns logical cells after orient projection", () => {
     const layout: [number, number] = [4, 8];
     const size: [number, number] = [800, 400];
 
-    assert.deepEqual(pointToLogicalCell([700, 300], size, layout, 1), [3, 7]);
+    assert.deepEqual(pointToLogicalCell([700, 300], size, layout, 1), [0, 7]);
     assert.deepEqual(pointToLogicalCell([700, 300], size, layout, 3), [3, 0]);
 });
 
@@ -91,4 +94,46 @@ test("findNearestFreeRect skips occupied span cells", () => {
     const occupied = new Set(["0:0", "1:0"]);
     assert.deepEqual(cellsForSpan([0, 0], [2, 1]), [[0, 0], [1, 0]]);
     assert.deepEqual(findNearestFreeRect([0, 0], [2, 1], occupied, [4, 2]), [0, 1]);
+});
+
+test("visual rect top-left maps back to logical origin on every orientation", () => {
+    const layout: [number, number] = [4, 8];
+    const span: [number, number] = [2, 1];
+
+    for (const orient of [0, 1, 2, 3] as const) {
+        for (let lx = 0; lx <= layout[0] - span[0]; lx += 1) {
+            for (let ly = 0; ly <= layout[1] - span[1]; ly += 1) {
+                const visualCells = cellsForSpan([lx, ly], span).map((cell) =>
+                    logicalToVisualCell(cell, layout, orient)
+                );
+                const topLeft: [number, number] = [
+                    Math.min(...visualCells.map((cell) => cell[0])),
+                    Math.min(...visualCells.map((cell) => cell[1]))
+                ];
+                assert.deepEqual(
+                    visualCellToLogicalOrigin(topLeft, span, layout, orient),
+                    [lx, ly],
+                    `orient ${orient} logical ${lx},${ly}`
+                );
+            }
+        }
+    }
+});
+
+test("pointToVisualCell stays the inverse of visualCellToLogicalOrigin for wide widgets", () => {
+    const layout: [number, number] = [4, 8];
+    const size: [number, number] = [800, 400];
+    const span: [number, number] = [2, 1];
+    const visualCell = pointToVisualCell([50, 50], size, layout, 1, "floor");
+    assert.deepEqual(visualCell, [0, 0]);
+    assert.deepEqual(visualCellToLogicalOrigin(visualCell, span, layout, 1), [2, 0]);
+});
+
+test("widget resize deltas follow rotated chrome corners", () => {
+    assert.deepEqual(widgetResizeDeltaToLogicalDelta([1, 0], 0), [1, 0]);
+    assert.deepEqual(widgetResizeDeltaToLogicalDelta([0, -1], 1), [1, 0]);
+    assert.deepEqual(widgetResizeDeltaToLogicalDelta([1, 0], 1), [0, 1]);
+    assert.deepEqual(widgetResizeDeltaToLogicalDelta([1, 0], 2), [1, 0]);
+    assert.deepEqual(widgetResizeDeltaToLogicalDelta([-1, 0], 3), [0, 1]);
+    assert.deepEqual(widgetResizeDeltaToLogicalDelta([0, 1], 3), [1, 0]);
 });

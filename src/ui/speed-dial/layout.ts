@@ -106,12 +106,7 @@ export const visualToLogicalCell = (
     }
 };
 
-/**
- * Resolve a local point in the visible grid content box to a logical cell.
- * The caller is responsible for subtracting CSS padding from the point and
- * passing the content-box size.
- */
-export const pointToLogicalCell = (
+export const pointToVisualCell = (
     point: [number, number],
     size: [number, number],
     layout: GridLayout | readonly number[] | null | undefined,
@@ -128,14 +123,80 @@ export const pointToLogicalCell = (
         return mode === "round" ? Math.round(value - 0.5) : Math.floor(value);
     };
 
+    return [
+        clamp(project(xRatio, visible[0]), 0, visible[0] - 1),
+        clamp(project(yRatio, visible[1]), 0, visible[1] - 1)
+    ];
+};
+
+/**
+ * Resolve a local point in the visible grid content box to a logical cell.
+ * The caller is responsible for subtracting CSS padding from the point and
+ * passing the content-box size.
+ */
+export const pointToLogicalCell = (
+    point: [number, number],
+    size: [number, number],
+    layout: GridLayout | readonly number[] | null | undefined,
+    orient: unknown,
+    mode: "floor" | "round" = "floor"
+): GridCell => {
     return visualToLogicalCell(
-        [
-            clamp(project(xRatio, visible[0]), 0, visible[0] - 1),
-            clamp(project(yRatio, visible[1]), 0, visible[1] - 1)
-        ],
+        pointToVisualCell(point, size, layout, orient, mode),
         layout,
         orient
     );
+};
+
+/**
+ * Convert the visual top-left cell of a spanned rectangle back to its logical
+ * origin. On rotated orientations the visual top-left is not the logical origin.
+ */
+export const visualCellToLogicalOrigin = (
+    visualCell: GridCell,
+    span: GridSpan | readonly number[] | null | undefined,
+    layout: GridLayout | readonly number[] | null | undefined,
+    orient: unknown
+): GridCell => {
+    const [columns, rows] = normalizeLayout(layout);
+    const [sx, sy] = normalizeSpan(span);
+    const [vx, vy] = [
+        Math.floor(Number(visualCell?.[0]) || 0),
+        Math.floor(Number(visualCell?.[1]) || 0)
+    ];
+    switch (normalizeOrient(orient)) {
+        case 1:
+            return [columns - sx - vy, vx];
+        case 2:
+            return [columns - sx - vx, rows - sy - vy];
+        case 3:
+            return [vy, rows - sy - vx];
+        default:
+            return [vx, vy];
+    }
+};
+
+/**
+ * Map pointer movement (visual cell units) to logical span change while the
+ * widget chrome is rotated with its writing mode.
+ */
+export const widgetResizeDeltaToLogicalDelta = (
+    deltaVisual: readonly [number, number],
+    orient: unknown
+): GridCell => {
+    const [dx, dy] = [Number(deltaVisual?.[0]) || 0, Number(deltaVisual?.[1]) || 0];
+    switch (normalizeOrient(orient)) {
+        case 1: {
+            const [lx, ly] = [-dy, dx];
+            return [lx || 0, ly || 0];
+        }
+        case 3: {
+            const [lx, ly] = [dy, -dx];
+            return [lx || 0, ly || 0];
+        }
+        default:
+            return [dx || 0, dy || 0];
+    }
 };
 
 export const cellKey = (cell: GridCell): string => `${cell[0]}:${cell[1]}`;

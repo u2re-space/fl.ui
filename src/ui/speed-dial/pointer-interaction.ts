@@ -12,6 +12,8 @@ import {
     markOccupiedSpan,
     normalizeSpan,
     pointToLogicalCell,
+    pointToVisualCell,
+    visualCellToLogicalOrigin,
     type GridCell,
     type GridLayout,
     type GridSpan,
@@ -232,8 +234,16 @@ export const bindPointerInteraction = (
             ? [rect.left, rect.top]
             : centerOf(rect);
         const { point, size } = getGridContentPoint(grid, sample);
+        const preferred = wide
+            ? visualCellToLogicalOrigin(
+                  pointToVisualCell(point, size, layout, orient, "floor"),
+                  span,
+                  layout,
+                  orient
+              )
+            : pointToLogicalCell(point, size, layout, orient, "round");
         return findNearestFreeRect(
-            pointToLogicalCell(point, size, layout, orient, wide ? "floor" : "round"),
+            preferred,
             span,
             occupiedCells(options.items, options.item.id, options.getSpan),
             layout

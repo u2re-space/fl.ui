@@ -119,6 +119,10 @@ export const openWallpaperComposer = (options: WallpaperComposerOptions): Promis
                             <output data-scale-value>1.00×</output>
                         </div>
                         <p class="wallpaper-composer__note">Drag the photo · pinch / wheel / slider = scale</p>
+                        <label class="wallpaper-composer__toggle">
+                            <input data-android-scaled type="checkbox" style="inline-size: max-content;" />
+                            <span>Emulate wallpaper scaling</span>
+                        </label>
                     </div>
                 </div>
                 <div class="modal-actions" role="group" aria-label="Wallpaper actions">
@@ -135,6 +139,7 @@ export const openWallpaperComposer = (options: WallpaperComposerOptions): Promis
         const hint = modal.querySelector("[data-hint]") as HTMLElement | null;
         const scaleInput = modal.querySelector("[data-scale]") as HTMLInputElement | null;
         const scaleValue = modal.querySelector("[data-scale-value]") as HTMLOutputElement | null;
+        const androidScaledInput = modal.querySelector("[data-android-scaled]") as HTMLInputElement | null;
         const applyBtn = form?.querySelector('button[type="submit"]') as HTMLButtonElement | null;
         const otherBtn = form?.querySelector('[data-action="other"]') as HTMLButtonElement | null;
 
@@ -157,7 +162,12 @@ export const openWallpaperComposer = (options: WallpaperComposerOptions): Promis
         });
 
         /* Working draft: scale multiplier + position ratios (0..1, object-position semantics). */
-        let layout: WallpaperLayout = { scale: 1, positionX: "center", positionY: "center" };
+        let layout: WallpaperLayout = {
+            scale: 1,
+            positionX: "center",
+            positionY: "center",
+            androidScaled: false
+        };
         const positionToRatio = (raw: string): number => {
             const value = String(raw || "").trim().toLowerCase();
             if (value === "start") return 0;
@@ -170,14 +180,17 @@ export const openWallpaperComposer = (options: WallpaperComposerOptions): Promis
             layout = {
                 scale: stored.scale,
                 positionX: `${Math.round(positionToRatio(stored.positionX) * 100)}%`,
-                positionY: `${Math.round(positionToRatio(stored.positionY) * 100)}%`
+                positionY: `${Math.round(positionToRatio(stored.positionY) * 100)}%`,
+                androidScaled: Boolean(stored.androidScaled)
             };
         } catch {
             /* defaults */
         }
         /* WHY: a framed blob is a new photo — the previous photo's framing must not
          * seed the draft; start from cover + center like a fresh set. */
-        if (blob) layout = { scale: 1, positionX: "center", positionY: "center" };
+        if (blob) {
+            layout = { ...layout, scale: 1, positionX: "center", positionY: "center" };
+        }
 
         let photoBlob: Blob | null = blob;
         let photoUrl = "";
@@ -191,12 +204,15 @@ export const openWallpaperComposer = (options: WallpaperComposerOptions): Promis
         const syncScaleUi = (): void => {
             if (scaleInput) scaleInput.value = String(layout.scale);
             if (scaleValue) scaleValue.textContent = `${layout.scale.toFixed(2)}×`;
+            if (androidScaledInput) androidScaledInput.checked = Boolean(layout.androidScaled);
         };
 
         const applyLayoutToCanvas = (): void => {
             canvas.setAttribute("scale", layout.scale.toFixed(3));
             canvas.setAttribute("position-x", layout.positionX);
             canvas.setAttribute("position-y", layout.positionY);
+            if (layout.androidScaled) canvas.setAttribute("android-scaled", "");
+            else canvas.removeAttribute("android-scaled");
         };
 
         const paintPhoto = (next: Blob | null): void => {
@@ -352,6 +368,11 @@ export const openWallpaperComposer = (options: WallpaperComposerOptions): Promis
 
         scaleInput?.addEventListener("input", () => setScale(Number(scaleInput.value)));
 
+        androidScaledInput?.addEventListener("change", () => {
+            layout.androidScaled = Boolean(androidScaledInput.checked);
+            applyLayoutToCanvas();
+        });
+
         if (hint) {
             /* COMPAT: no pointer events at all (AT-only / exotic) — show a text hint. */
             const hasPointer = typeof PointerEvent === "function";
@@ -380,7 +401,12 @@ export const openWallpaperComposer = (options: WallpaperComposerOptions): Promis
         otherBtn?.addEventListener("click", pickOther);
 
         const resetDraft = (): void => {
-            layout = { scale: 1, positionX: "center", positionY: "center" };
+            layout = {
+                ...layout,
+                scale: 1,
+                positionX: "center",
+                positionY: "center"
+            };
             syncScaleUi();
             applyLayoutToCanvas();
         };
@@ -440,7 +466,8 @@ export const openWallpaperComposer = (options: WallpaperComposerOptions): Promis
             const finalLayout: WallpaperLayout = {
                 scale: layout.scale,
                 positionX: normalizePercent(canvas.getAttribute("position-x")),
-                positionY: normalizePercent(canvas.getAttribute("position-y"))
+                positionY: normalizePercent(canvas.getAttribute("position-y")),
+                androidScaled: Boolean(layout.androidScaled)
             };
             const result = { blob: photoBlob, layout: finalLayout };
             closeModal(true);

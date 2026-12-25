@@ -439,8 +439,14 @@ const applyVisualCell = (el: HTMLElement, item: SpeedDialItem, root?: HTMLElemen
     if (el.dataset.layer === "labels") el.removeAttribute("data-spanned");
     else el.toggleAttribute("data-spanned", fitX > 1 || fitY > 1);
     const widgetKind = getSpeedDialWidgetKind(item);
-    if (widgetKind) el.setAttribute("data-widget", widgetKind);
-    else el.removeAttribute("data-widget");
+    if (widgetKind) {
+        el.setAttribute("data-widget", widgetKind);
+        if (el.dataset.layer === "icons") el.dataset.widgetOrient = String(orient);
+        else delete el.dataset.widgetOrient;
+    } else {
+        el.removeAttribute("data-widget");
+        delete el.dataset.widgetOrient;
+    }
     if (el.dataset.layer === "labels") {
         /* INVARIANT: captions stay under the plate. Measuring wrap height vs dock
          * flipped long titles (`Edge`, `Messages`) to `above` and onto the icon. */
@@ -492,6 +498,20 @@ const scheduleLabelPlacementSync = (root: HTMLElement): void => {
     }
 };
 
+const scheduleAndroidWidgetHostSync = (root: HTMLElement): void => {
+    if (root.dataset.widgetSyncFrame === "pending") return;
+    root.dataset.widgetSyncFrame = "pending";
+    const run = (): void => {
+        delete root.dataset.widgetSyncFrame;
+        if (root.isConnected) syncAndroidWidgetHosts(root);
+    };
+    if (typeof globalThis.requestAnimationFrame === "function") {
+        globalThis.requestAnimationFrame(run);
+    } else {
+        globalThis.setTimeout(run, 0);
+    }
+};
+
 const syncGridLayout = (root: HTMLElement): void => {
     const logicalLayout = getGridLayout();
     const orient = getRootOrient(root);
@@ -518,6 +538,7 @@ const syncGridLayout = (root: HTMLElement): void => {
         if (item) applyVisualCell(node, item, root);
     });
     scheduleLabelPlacementSync(root);
+    scheduleAndroidWidgetHostSync(root);
 };
 
 /** Capacitor / coarse pointer: swipe up on empty Speed Dial → App Menu. */
