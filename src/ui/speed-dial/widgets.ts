@@ -20,7 +20,6 @@ import {
     logicalToVisualSpan,
     normalizeOrient,
     normalizeSpan,
-    widgetResizeDeltaToLogicalDelta,
     type GridSpan
 } from "./layout";
 import { isTilesLocked } from "./tiles-lock";
@@ -358,7 +357,7 @@ export const bindWidgetResize = (
     let start: {
         x: number;
         y: number;
-        span: GridSpan;
+        visualSpan: GridSpan;
         cellW: number;
         cellH: number;
         orient: ReturnType<typeof normalizeOrient>;
@@ -389,11 +388,10 @@ export const bindWidgetResize = (
         const root = host.closest<HTMLElement>(".speed-dial-root");
         const orient = normalizeOrient(root?.dataset.orient || root?.style.getPropertyValue("--orient"));
         const size = readVisualCellSize(orient);
-        const logicalSpan = logicalToVisualSpan(size.visualSpan, orient);
         start = {
             x: ev.clientX,
             y: ev.clientY,
-            span: logicalSpan,
+            visualSpan: size.visualSpan,
             cellW: size.cellW,
             cellH: size.cellH,
             orient
@@ -401,8 +399,9 @@ export const bindWidgetResize = (
         host.dataset.resizing = "1";
         if (meta) {
             /* seed so getItemSpan has explicit values while dragging */
-            meta.spanCols = start.span[0];
-            meta.spanRows = start.span[1];
+            const logicalSpan = logicalToVisualSpan(size.visualSpan, orient);
+            meta.spanCols = logicalSpan[0];
+            meta.spanRows = logicalSpan[1];
         }
     });
 
@@ -410,11 +409,9 @@ export const bindWidgetResize = (
         if (pointerId !== ev.pointerId || !start) return;
         ev.preventDefault();
         ev.stopPropagation();
-        const dx = (ev.clientX - start.x) / start.cellW;
-        const dy = (ev.clientY - start.y) / start.cellH;
-        const [dCols, dRows] = widgetResizeDeltaToLogicalDelta([dx, dy], start.orient);
-        const cols = Math.max(1, Math.min(8, start.span[0] + Math.round(dCols)));
-        const rows = Math.max(1, Math.min(8, start.span[1] + Math.round(dRows)));
+        const nextVisX = Math.max(1, Math.min(8, start.visualSpan[0] + Math.round((ev.clientX - start.x) / start.cellW)));
+        const nextVisY = Math.max(1, Math.min(8, start.visualSpan[1] + Math.round((ev.clientY - start.y) / start.cellH)));
+        const [cols, rows] = logicalToVisualSpan([nextVisX, nextVisY], start.orient);
         const current = getItemSpan(item.id);
         if (current[0] === cols && current[1] === rows) return;
         setItemSpan(item.id, [cols, rows]);

@@ -7,7 +7,7 @@
 
 import {
     findNearestFreeRect,
-    logicalToVisualCell,
+    logicalCellToVisualOrigin,
     logicalToVisualSpan,
     markOccupiedSpan,
     normalizeSpan,
@@ -262,8 +262,9 @@ export const bindPointerInteraction = (
         }
         const layout = liveLogicalLayout(grid);
         const orient = options.getOrient();
-        const [vx, vy] = logicalToVisualCell(cell, layout, orient);
-        const [sx, sy] = logicalToVisualSpan(itemSpan(), orient);
+        const span = itemSpan();
+        const [vx, vy] = logicalCellToVisualOrigin(cell, span, layout, orient);
+        const [sx, sy] = logicalToVisualSpan(span, orient);
         ghost.style.gridColumn = `${vx + 1} / span ${sx}`;
         ghost.style.gridRow = `${vy + 1} / span ${sy}`;
         ghost.hidden = false;

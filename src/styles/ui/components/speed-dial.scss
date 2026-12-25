@@ -288,18 +288,17 @@
         filter: none !important;
     }
 
-    /* INVARIANT: widget content/chrome share the logical grid orientation. */
-    :where(
-    .sd-widget-host[data-widget-orient="0"],
-    .sd-widget-host[data-widget-orient="2"]) /*> .sd-widget*/ {
+    /* INVARIANT: rotate widget content with the logical grid; chrome stays physical. */
+    .sd-widget-host[data-widget-orient="0"] > .sd-widget,
+    .sd-widget-host[data-widget-orient="2"] > .sd-widget {
         writing-mode: horizontal-tb;
     }
 
-    .sd-widget-host[data-widget-orient="1"] /*> .sd-widget*/ {
+    .sd-widget-host[data-widget-orient="1"] > .sd-widget {
         writing-mode: sideways-lr;
     }
 
-    .sd-widget-host[data-widget-orient="3"] > /*.sd-widget*/ {
+    .sd-widget-host[data-widget-orient="3"] > .sd-widget {
         writing-mode: vertical-rl;
     }
 
@@ -805,16 +804,13 @@
                 --tile-size: 100%;
                 /* WHY: gridbox locks origin at 50% — wide search scales/settles around the middle. */
                 transform-origin: var(--sd-grab-ox, 50%) var(--sd-grab-oy, 50%) !important;
+                grid-column: var(--cell-column, clamp(1, calc(1 + round(nearest, var(--cs-grid-c, 0), 1)), 16)) / span var(--cell-span-x, 1) !important;
+                grid-row: var(--cell-row, clamp(1, calc(1 + round(nearest, var(--cs-grid-r, 0), 1)), 16)) / span var(--cell-span-y, 1) !important;
+            }
 
-                @media screen and (orientation: landscape) {
-                    grid-column: clamp(1, calc(1 + round(nearest, var(--cs-grid-c, 0), 1)), 16) / span var(--cell-span-y, 1) !important;
-                    grid-row: clamp(1, calc(1 + round(nearest, var(--cs-grid-r, 0), 1)), 16) / span var(--cell-span-x, 1) !important;
-                }
-
-                @media screen and (orientation: portrait) {
-                    grid-column: clamp(1, calc(1 + round(nearest, var(--cs-grid-c, 0), 1)), 16) / span var(--cell-span-x, 1) !important;
-                    grid-row: clamp(1, calc(1 + round(nearest, var(--cs-grid-r, 0), 1)), 16) / span var(--cell-span-y, 1) !important;
-                }
+            /* WHY: writing-mode child fills physical box; centered grid track shrank rotated widgets. */
+            &.sd-widget-host {
+                display: block !important;
             }
 
             &.ui-ws-item-icon {
@@ -1935,10 +1931,52 @@
         user-select: none;
     }
 
-    .speed-dial-editor.wallpaper-composer .wallpaper-composer__toggle input {
-        accent-color: var(--sd-editor-accent);
+    .speed-dial-editor.wallpaper-composer .wallpaper-composer__toggle input[type="checkbox"] {
+        appearance: none;
+        -webkit-appearance: none;
+        display: inline-grid;
+        place-items: center;
+        inline-size: 1.1rem;
+        block-size: 1.1rem;
+        min-inline-size: 1.1rem;
+        max-inline-size: 1.1rem;
+        padding: 0;
+        border: 1.5px solid color-mix(in oklab, var(--sd-editor-ink) 55%, transparent);
+        border-radius: 0.28rem;
+        background: var(--sd-editor-field-bg);
+        box-shadow: none;
         margin: 0;
         cursor: pointer;
+        flex: 0 0 auto;
+        position: relative;
+    }
+
+    .speed-dial-editor.wallpaper-composer .wallpaper-composer__toggle input[type="checkbox"]::after {
+        content: "";
+        display: block;
+        inline-size: 0.32rem;
+        block-size: 0.6rem;
+        margin-block-start: -0.12rem;
+        border-inline-end: 2px solid var(--sd-editor-ink);
+        border-block-end: 2px solid var(--sd-editor-ink);
+        transform: rotate(45deg) scale(0);
+        transition: transform 120ms ease;
+    }
+
+    .speed-dial-editor.wallpaper-composer .wallpaper-composer__toggle input[type="checkbox"]:checked {
+        background: var(--sd-editor-accent);
+        border-color: var(--sd-editor-accent);
+    }
+
+    .speed-dial-editor.wallpaper-composer .wallpaper-composer__toggle input[type="checkbox"]:checked::after {
+        transform: rotate(45deg) scale(1);
+    }
+
+    .speed-dial-editor.wallpaper-composer .wallpaper-composer__toggle input[type="checkbox"]:focus {
+        border-color: var(--sd-editor-accent);
+        box-shadow: none;
+        outline: 2px solid color-mix(in oklab, var(--sd-editor-accent) 55%, transparent);
+        outline-offset: 2px;
     }
 }
 

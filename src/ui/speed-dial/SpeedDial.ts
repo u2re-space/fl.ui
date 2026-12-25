@@ -12,6 +12,7 @@ import { E, H, orientRef, M, provide, asProvidedFile, handleIncomingEntries } fr
 import { pointerAnchorRef } from "@fest-lib/lure";
 import { bindPointerInteraction } from "./pointer-interaction";
 import {
+    logicalCellToVisualOrigin,
     logicalToVisualCell,
     logicalToVisualSpan,
     normalizeOrient,
@@ -167,7 +168,12 @@ function getLayout(): ReturnType<typeof observe<[number, number]>> {
 const getScreenOrient = (): Orient => {
     const type = String(globalThis.screen?.orientation?.type || "");
     if (type.includes("landscape")) return type.endsWith("secondary") ? 3 : 1;
-    return type.endsWith("secondary") ? 2 : 0;
+    if (type.includes("portrait")) return type.endsWith("secondary") ? 2 : 0;
+    try {
+        return matchMedia("(orientation: landscape)").matches ? 1 : 0;
+    } catch {
+        return 0;
+    }
 };
 
 const getRootOrient = (root?: HTMLElement | null): Orient => {
@@ -419,7 +425,9 @@ const applyVisualCell = (el: HTMLElement, item: SpeedDialItem, root?: HTMLElemen
     const orient = getRootOrient(root);
     const layout = getGridLayout();
     const logicalCell = getItemCell(item);
-    const visualCell = logicalToVisualCell(logicalCell, layout, orient);
+    const [columns, rows] = layout;
+    const lx = Math.max(0, Math.min(columns - 1, logicalCell[0]));
+    const ly = Math.max(0, Math.min(rows - 1, logicalCell[1]));
     el.dataset.cellX = String(logicalCell[0]);
     el.dataset.cellY = String(logicalCell[1]);
     // WHY: `.ui-launcher-grid` places via `--cell-x/y` + `--orient`; SpeedDial.scss
@@ -429,13 +437,13 @@ const applyVisualCell = (el: HTMLElement, item: SpeedDialItem, root?: HTMLElemen
     el.style.setProperty("--p-cell-x", String(logicalCell[0]));
     el.style.setProperty("--p-cell-y", String(logicalCell[1]));
     const [spanCols, spanRows] = getItemSpan(item.id);
-    const [spanX, spanY] = logicalToVisualSpan([spanCols, spanRows], orient);
-    const [visCols, visRows] = visualLayout(layout, orient);
-    const fitX = Math.max(1, Math.min(spanX, visCols - visualCell[0]));
-    const fitY = Math.max(1, Math.min(spanY, visRows - visualCell[1]));
+    const fitLogicalCols = Math.max(1, Math.min(spanCols, columns - lx));
+    const fitLogicalRows = Math.max(1, Math.min(spanRows, rows - ly));
+    const [fitX, fitY] = logicalToVisualSpan([fitLogicalCols, fitLogicalRows], orient);
+    const visualOrigin = logicalCellToVisualOrigin([lx, ly], [fitLogicalCols, fitLogicalRows], layout, orient);
     el.style.setProperty("--cell-span-x", String(fitX));
     el.style.setProperty("--cell-span-y", String(fitY));
-    stampItemGridLine(el, visualCell, [fitX, fitY]);
+    stampItemGridLine(el, visualOrigin, [fitX, fitY]);
     if (el.dataset.layer === "labels") el.removeAttribute("data-spanned");
     else el.toggleAttribute("data-spanned", fitX > 1 || fitY > 1);
     const widgetKind = getSpeedDialWidgetKind(item);
@@ -732,6 +740,13 @@ const bindRootOrientation = (root: HTMLElement): void => {
         if (!root.hasAttribute("orient")) syncGridLayout(root);
     };
     screenOrientation?.addEventListener?.("change", onScreenOrientationChange);
+    globalThis.addEventListener?.("orientationchange", onScreenOrientationChange);
+    try {
+        matchMedia("(orientation: portrait)").addEventListener?.("change", onScreenOrientationChange);
+        matchMedia("(orientation: landscape)").addEventListener?.("change", onScreenOrientationChange);
+    } catch {
+        /* ignore */
+    }
     affected(gridLayoutState, () => syncGridLayout(root));
     syncGridLayout(root);
     afterYield(() => syncGridLayout(root));

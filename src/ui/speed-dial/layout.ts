@@ -149,6 +149,33 @@ export const pointToLogicalCell = (
 };
 
 /**
+ * Visual top-left cell of a logical rectangle. The logical origin maps to a
+ * different visual corner on rotated orientations, so grid placement must use
+ * this origin for multi-cell items.
+ */
+export const logicalCellToVisualOrigin = (
+    cell: GridCell,
+    span: GridSpan | readonly number[] | null | undefined,
+    layout: GridLayout | readonly number[] | null | undefined,
+    orient: unknown
+): GridCell => {
+    const [columns, rows] = normalizeLayout(layout);
+    const [sx, sy] = normalizeSpan(span);
+    const x = clamp(Math.floor(Number(cell?.[0]) || 0), 0, columns - 1);
+    const y = clamp(Math.floor(Number(cell?.[1]) || 0), 0, rows - 1);
+    switch (normalizeOrient(orient)) {
+        case 1:
+            return [y, columns - sx - x];
+        case 2:
+            return [columns - sx - x, rows - sy - y];
+        case 3:
+            return [rows - sy - y, x];
+        default:
+            return [x, y];
+    }
+};
+
+/**
  * Convert the visual top-left cell of a spanned rectangle back to its logical
  * origin. On rotated orientations the visual top-left is not the logical origin.
  */
@@ -173,29 +200,6 @@ export const visualCellToLogicalOrigin = (
             return [vy, rows - sy - vx];
         default:
             return [vx, vy];
-    }
-};
-
-/**
- * Map pointer movement (visual cell units) to logical span change while the
- * widget chrome is rotated with its writing mode.
- */
-export const widgetResizeDeltaToLogicalDelta = (
-    deltaVisual: readonly [number, number],
-    orient: unknown
-): GridCell => {
-    const [dx, dy] = [Number(deltaVisual?.[0]) || 0, Number(deltaVisual?.[1]) || 0];
-    switch (normalizeOrient(orient)) {
-        case 1: {
-            const [lx, ly] = [-dy, dx];
-            return [lx || 0, ly || 0];
-        }
-        case 3: {
-            const [lx, ly] = [dy, -dx];
-            return [lx || 0, ly || 0];
-        }
-        default:
-            return [dx || 0, dy || 0];
     }
 };
 

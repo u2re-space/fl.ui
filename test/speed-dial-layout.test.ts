@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import {
     cellsForSpan,
     findNearestFreeRect,
+    logicalCellToVisualOrigin,
     logicalToVisualCell,
     logicalToVisualSpan,
     normalizeOrient,
@@ -17,8 +18,7 @@ import {
     relocateItemsToLayout,
     visualCellToLogicalOrigin,
     visualLayout,
-    visualToLogicalCell,
-    widgetResizeDeltaToLogicalDelta
+    visualToLogicalCell
 } from "../src/ui/speed-dial/layout.ts";
 
 test("normalizes orient values to the four supported rotations", () => {
@@ -111,6 +111,11 @@ test("visual rect top-left maps back to logical origin on every orientation", ()
                     Math.min(...visualCells.map((cell) => cell[1]))
                 ];
                 assert.deepEqual(
+                    logicalCellToVisualOrigin([lx, ly], span, layout, orient),
+                    topLeft,
+                    `origin orient ${orient} logical ${lx},${ly}`
+                );
+                assert.deepEqual(
                     visualCellToLogicalOrigin(topLeft, span, layout, orient),
                     [lx, ly],
                     `orient ${orient} logical ${lx},${ly}`
@@ -129,11 +134,9 @@ test("pointToVisualCell stays the inverse of visualCellToLogicalOrigin for wide 
     assert.deepEqual(visualCellToLogicalOrigin(visualCell, span, layout, 1), [2, 0]);
 });
 
-test("widget resize deltas follow rotated chrome corners", () => {
-    assert.deepEqual(widgetResizeDeltaToLogicalDelta([1, 0], 0), [1, 0]);
-    assert.deepEqual(widgetResizeDeltaToLogicalDelta([0, -1], 1), [1, 0]);
-    assert.deepEqual(widgetResizeDeltaToLogicalDelta([1, 0], 1), [0, 1]);
-    assert.deepEqual(widgetResizeDeltaToLogicalDelta([1, 0], 2), [1, 0]);
-    assert.deepEqual(widgetResizeDeltaToLogicalDelta([-1, 0], 3), [0, 1]);
-    assert.deepEqual(widgetResizeDeltaToLogicalDelta([0, 1], 3), [1, 0]);
+test("resize visual span swaps to logical span on rotated orientations", () => {
+    assert.deepEqual(logicalToVisualSpan([1, 2], 0), [1, 2]);
+    assert.deepEqual(logicalToVisualSpan([1, 2], 1), [2, 1]);
+    assert.deepEqual(logicalToVisualSpan([1, 2], 2), [1, 2]);
+    assert.deepEqual(logicalToVisualSpan([1, 2], 3), [2, 1]);
 });

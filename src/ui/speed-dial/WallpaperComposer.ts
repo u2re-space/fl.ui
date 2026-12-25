@@ -120,7 +120,7 @@ export const openWallpaperComposer = (options: WallpaperComposerOptions): Promis
                         </div>
                         <p class="wallpaper-composer__note">Drag the photo · pinch / wheel / slider = scale</p>
                         <label class="wallpaper-composer__toggle">
-                            <input data-android-scaled type="checkbox" style="inline-size: max-content;" />
+                            <input data-android-scaled type="checkbox" />
                             <span>Emulate wallpaper scaling</span>
                         </label>
                     </div>
