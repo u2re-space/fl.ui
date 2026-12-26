@@ -191,4 +191,39 @@
             box-shadow: 0 0 0 2px color-mix(in oklab, var(--cal-base-color) 70%, #fff 20%) inset;
         }
     }
+
+    .ui-cal-flyout__open {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.4rem;
+        min-block-size: 2.25rem;
+        margin-block-start: 0.15rem;
+        padding: 0.35rem 0.75rem;
+        border: 1px solid var(--cal-outline);
+        border-radius: 8px;
+        background: color-mix(in oklab, var(--cal-on-surface) 6%, transparent);
+        color: var(--cal-on-surface);
+        font: 600 0.8rem/1.2 ui-sans-serif, system-ui, sans-serif;
+        cursor: pointer;
+        appearance: none;
+        transition: background-color 120ms ease;
+
+        ui-icon {
+            --icon-size: 1.1rem;
+            --icon-padding: 0;
+            --icon-color: currentColor;
+            inline-size: var(--icon-size);
+            block-size: var(--icon-size);
+        }
+
+        &:hover {
+            background: var(--cal-hover);
+        }
+
+        &:focus-visible {
+            outline: 2px solid var(--cal-base-color);
+            outline-offset: 1px;
+        }
+    }
 }

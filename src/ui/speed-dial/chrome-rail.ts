@@ -7,8 +7,9 @@
  */
 
 /* WHY: home-view/ts is a speed-dial symlink — `../navigation` is not calendar/QS. */
-import { toggleCalendarFlyout } from "fl-ui/navigation/calendar/CalendarFlyout";
+import { closeCalendarFlyout, toggleCalendarFlyout } from "fl-ui/navigation/calendar/CalendarFlyout";
 import { toggleQuickSettingsFlyout } from "fl-ui/navigation/settings/QuickSettings";
+import { getSpeedDialViewOpener } from "./view-opener";
 import { applyTilesLockedAttr, isTilesLocked, setTilesLocked, TILES_LOCKED_EVENT } from "./tiles-lock";
 
 const RAIL_OPEN_KEY = "cw::workspace::speed-dial::chrome-rail-open";
@@ -36,6 +37,7 @@ type RailAction = {
     label: string;
     icon: string;
     flyout?: "calendar" | "quick-settings";
+    openView?: string;
 };
 
 const lockEntry = (locked: boolean): RailAction =>
@@ -44,7 +46,7 @@ const lockEntry = (locked: boolean): RailAction =>
         : { id: "tiles-lock", label: "Pin", icon: "push-pin-slash" };
 
 const railActions = (locked: boolean): RailAction[] => [
-    { id: "calendar", label: "Calendar", icon: "calendar-blank", flyout: "calendar" },
+    { id: "calendar", label: "Calendar", icon: "calendar-blank", openView: "calendar" },
     { id: "quick-settings", label: "Quick", icon: "sliders-horizontal", flyout: "quick-settings" },
     lockEntry(locked)
 ];
@@ -108,6 +110,16 @@ export function mountChromeRail(host: HTMLElement): () => void {
                 ev.stopPropagation();
                 if (entry.id === "tiles-lock") {
                     setTilesLocked(!isTilesLocked());
+                    return;
+                }
+                if (entry.openView) {
+                    const opener = getSpeedDialViewOpener();
+                    if (typeof opener === "function") {
+                        closeCalendarFlyout();
+                        opener(entry.openView, {});
+                        return;
+                    }
+                    if (entry.id === "calendar") toggleCalendarFlyout(btn);
                     return;
                 }
                 if (entry.flyout === "calendar") toggleCalendarFlyout(btn);

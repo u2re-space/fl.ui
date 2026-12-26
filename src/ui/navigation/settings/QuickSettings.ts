@@ -373,7 +373,7 @@ const wireQuickSettingsPanel = (host: HTMLElement): void => {
         brightnessSlider.addEventListener("input", () => applyBrightnessFilter(brightnessSlider.valueAsNumber));
     }
 
-    const openShellView = (view: "settings" | "explorer"): void => {
+    const openShellView = (view: "settings" | "explorer" | "calendar"): void => {
         closeQuickSettingsFlyout();
         const run = (): void => {
             const opener = getSpeedDialViewOpener();
@@ -391,7 +391,7 @@ const wireQuickSettingsPanel = (host: HTMLElement): void => {
     root.querySelectorAll<HTMLElement>("[data-qs-open]").forEach((btn) => {
         btn.addEventListener("click", () => {
             const view = String(btn.getAttribute("data-qs-open") || "").trim();
-            if (view === "settings" || view === "explorer") openShellView(view);
+            if (view === "settings" || view === "explorer" || view === "calendar") openShellView(view);
         });
     });
 };
@@ -478,6 +478,10 @@ export class QuickSettings extends UIElement {
         </label>
     </div>
     <div class="qs-footer" part="footer" role="group" aria-label="Open apps">
+        <button type="button" class="qs-footer-btn" part="footer-btn" data-qs-open="calendar" role="menuitem" title="Calendar">
+            <ui-icon class="qs-footer-icon" icon="calendar-dots" icon-style="duotone" aria-hidden="true"></ui-icon>
+            <span>Calendar</span>
+        </button>
         <button type="button" class="qs-footer-btn" part="footer-btn" data-qs-open="explorer" role="menuitem" title="Explorer">
             <ui-icon class="qs-footer-icon" icon="books" icon-style="duotone" aria-hidden="true"></ui-icon>
             <span>Explorer</span>

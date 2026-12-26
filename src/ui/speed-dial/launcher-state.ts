@@ -295,6 +295,7 @@ export interface SpeedDialItem {
 const NAVIGATION_SHORTCUTS_ALL = [
     { view: "home", label: "Home", icon: "house-line" },
     { view: "network", label: "Network", icon: "wifi-high" },
+    { view: "calendar", label: "Calendar", icon: "calendar-dots" },
     { view: "viewer", label: "Markdown", icon: "books" },
     { view: "explorer", label: "Explorer", icon: "folder" },
     { view: "workcenter", label: "Work Center", icon: "briefcase" },

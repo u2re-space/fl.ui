@@ -27,6 +27,7 @@ import {
     type GridSpan
 } from "./layout";
 import { isTilesLocked } from "./tiles-lock";
+import { getSpeedDialViewOpener } from "./view-opener";
 
 export type SpeedDialWidgetKind = "clock" | "search" | "android";
 
@@ -280,6 +281,13 @@ export const createClockWidgetNode = (item?: SpeedDialItem): HTMLElement => {
     /* WHY: 15s ticks freeze the minute (status bar 18:09 vs widget 18:00). */
     const timer = window.setInterval(paint, 1_000);
     el.append(time, date);
+    el.addEventListener("click", (ev) => {
+        const opener = getSpeedDialViewOpener();
+        if (typeof opener !== "function") return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        opener("calendar", {});
+    });
     const stop = (): void => clearInterval(timer);
     (el as HTMLElement & { __cwspClockStop?: () => void }).__cwspClockStop = stop;
     return el;

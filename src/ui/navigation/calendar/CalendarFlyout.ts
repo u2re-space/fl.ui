@@ -9,6 +9,7 @@ import { addEvent } from "@fest-lib/dom";
 import { preloadStyle } from "@fest-lib/style-lib";
 import { UIElement } from "fl-ui/base/UIElement";
 import "@fest-lib/icon";
+import { getSpeedDialViewOpener } from "fl-ui/speed-dial/view-opener";
 import {
     ensureOverlayRoot,
     positionFlyout,
@@ -62,6 +63,10 @@ function weekdayShortLabels(locale: string, startDay: number): string[] {
 
 function isSameDate(a: Date, b: Date): boolean {
     return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+function dateKeyLocal(date: Date): string {
+    return `${String(date.getFullYear()).padStart(4, "0")}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
 type MonthCell = {
@@ -127,6 +132,10 @@ export class CalendarFlyout extends UIElement {
             </div>
             <div class="ui-cal-flyout__weekdays" part="weekdays" role="row"></div>
             <div class="ui-cal-flyout__grid" part="grid" role="grid"></div>
+            <button type="button" class="ui-cal-flyout__open" part="open-calendar" data-cal-open>
+                <ui-icon icon="calendar-dots" aria-hidden="true"></ui-icon>
+                <span>Открыть календарь</span>
+            </button>
         </div>`;
     };
 
@@ -156,6 +165,10 @@ export class CalendarFlyout extends UIElement {
 
         const onClick = (ev: Event): void => {
             const t = ev.target as HTMLElement | null;
+            if (t?.closest?.("[data-cal-open]")) {
+                this.#openOrganizer();
+                return;
+            }
             const nav = t?.closest?.("[data-nav]") as HTMLElement | null;
             if (nav) {
                 if (nav.dataset.nav === "prev") this.#shiftMonth(-1);
@@ -253,6 +266,32 @@ export class CalendarFlyout extends UIElement {
                 })
             );
         }
+    }
+
+    /** Open the full organizer app view (environment window or sibling SKU). */
+    #openOrganizer(): void {
+        const date = this.#selected ? dateKeyLocal(this.#selected) : "";
+        closeCalendarFlyout();
+        const run = (): void => {
+            const opener = getSpeedDialViewOpener();
+            if (typeof opener === "function") {
+                opener("calendar", date ? { date } : {});
+                return;
+            }
+            try {
+                window.dispatchEvent(
+                    new CustomEvent("cwsp:open-view", {
+                        bubbles: true,
+                        composed: true,
+                        detail: { viewId: "calendar", params: date ? { date } : {} }
+                    })
+                );
+            } catch {
+                /* non-DOM */
+            }
+        };
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
+        else setTimeout(run, 0);
     }
 
     open(): void {
