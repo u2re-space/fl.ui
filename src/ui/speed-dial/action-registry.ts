@@ -560,7 +560,7 @@ const tryLaunchLinkTargetSku = async (target: string): Promise<boolean> => {
     if (target === "viewer") return false;
     if (target === "document") return tryLaunchSiblingView("viewer");
     if (target === "transfer") return tryLaunchSiblingView("network");
-    if (target === "workcenter" || target === "explorer") return tryLaunchSiblingView(target);
+    if (target === "workcenter" || target === "explorer" || target === "calendar") return tryLaunchSiblingView(target);
     return false;
 };
 
@@ -594,7 +594,8 @@ const SKU_ANDROID_PACKAGE: Record<string, string> = {
     viewer: "space.u2re.document",
     workcenter: "space.u2re.process",
     transfer: "space.u2re.transfer",
-    explorer: "space.u2re.explorer"
+    explorer: "space.u2re.explorer",
+    calendar: "space.u2re.calendar"
 };
 
 const packageForLinkTarget = async (target: string): Promise<string> => {
@@ -604,6 +605,7 @@ const packageForLinkTarget = async (target: string): Promise<string> => {
         if (target === "workcenter") return androidPackageForSku("process") || SKU_ANDROID_PACKAGE.workcenter;
         if (target === "transfer") return androidPackageForSku("transfer") || SKU_ANDROID_PACKAGE.transfer;
         if (target === "explorer") return androidPackageForSku("explorer") || SKU_ANDROID_PACKAGE.explorer;
+        if (target === "calendar") return androidPackageForSku("calendar") || SKU_ANDROID_PACKAGE.calendar;
     } catch {
         /* home-view symlink / web */
     }

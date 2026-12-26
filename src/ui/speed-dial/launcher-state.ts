@@ -173,6 +173,7 @@ export const normalizeOpenLinkTarget = (raw: unknown): OpenLinkTarget => {
     if (v === "explorer" || v === "files") return "explorer";
     if (v === "workcenter" || v === "process" || v === "cwsp-process") return "workcenter";
     if (v === "transfer" || v === "cwsp" || v === "cwsp-transfer" || v === "network") return "transfer";
+    if (v === "calendar" || v === "organizer" || v === "cwsp-calendar") return "calendar";
     if (v === "native-window" || v === "native" || v === "window" || v === "app-window") {
         return "native-window";
     }
