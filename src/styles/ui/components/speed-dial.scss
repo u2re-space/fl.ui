@@ -307,11 +307,11 @@
     }
 
     .sd-widget-host[data-widget-orient="1"] > .sd-widget {
-        writing-mode: if(style(--cell-span-x <= var(--cell-span-y)): sideways-lr; else: horizontal-tb);
+        writing-mode: if(style(--cell-span-x < var(--cell-span-y)): sideways-lr; else: horizontal-tb);
     }
 
     .sd-widget-host[data-widget-orient="3"] > .sd-widget {
-        writing-mode: if(style(--cell-span-x <=var(--cell-span-y)): vertical-rl; else: horizontal-tb);
+        writing-mode: if(style(--cell-span-x < var(--cell-span-y)): vertical-rl; else: horizontal-tb);
     }
 
     .sd-widget-host > :is(ui-icon, .ui-ws-item-icon-native, img[data-launcher-icon], .ui-ws-item-icon-img, .ui-ws-item-icon-mask) {
