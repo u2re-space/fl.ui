@@ -21,6 +21,12 @@
     initial-value: 1;
 }
 
+@property --data-orient {
+    syntax: "<number>";
+    inherits: true;
+    initial-value: 0;
+}
+
 /*
  * Keep launcher typography close to its component contract.
  */
@@ -300,18 +306,25 @@
         filter: none !important;
     }
 
+    .sd-widget-host {
+        --data-orient: attr(data-widget-orient type(<number>), 0);
+    }
+
     /* INVARIANT: rotate widget content with the logical grid; chrome stays physical. */
     .sd-widget-host[data-widget-orient="0"] > .sd-widget,
     .sd-widget-host[data-widget-orient="2"] > .sd-widget {
-        writing-mode: if(style(--cell-span-x < var(--cell-span-y)): vertical-rl; else: horizontal-tb);
+        --data-writing-mode: if(style(--data-orient: 0): vertical-rl; else: sideways-lr);
+        writing-mode: if(style(--cell-span-x < var(--cell-span-y)): var(--data-writing-mode, vertical-rl); else: horizontal-tb);
     }
 
     .sd-widget-host[data-widget-orient="1"] > .sd-widget {
-        writing-mode: if(style(--cell-span-x < var(--cell-span-y)): sideways-lr; else: horizontal-tb);
+        --data-writing-mode: if(style(--data-orient: 1): sideways-lr; else: vertical-rl);
+        writing-mode: if(style(--cell-span-x < var(--cell-span-y)): var(--data-writing-mode, sideways-lr); else: horizontal-tb);
     }
 
     .sd-widget-host[data-widget-orient="3"] > .sd-widget {
-        writing-mode: if(style(--cell-span-x < var(--cell-span-y)): vertical-rl; else: horizontal-tb);
+        --data-writing-mode: if(style(--data-orient: 3): vertical-rl; else: sideways-lr);
+        writing-mode: if(style(--cell-span-x < var(--cell-span-y)): var(--data-writing-mode, vertical-rl); else: horizontal-tb);
     }
 
     .sd-widget-host > :is(ui-icon, .ui-ws-item-icon-native, img[data-launcher-icon], .ui-ws-item-icon-img, .ui-ws-item-icon-mask) {
