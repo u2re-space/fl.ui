@@ -18,7 +18,7 @@ export const RAW_EDITOR_SHADOW_CSS = `
     color: var(--view-fg, inherit);
     background-color: var(--view-bg, transparent);
     color-scheme: inherit;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-family: var(--font-family-mono, "Fira Code", "Fira Mono", "JetBrains Mono", "Cascadia Mono", "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono", "Roboto Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace);
     font-size: 0.8125rem;
     line-height: 1.5;
     max-block-size: stretch !important;
@@ -305,7 +305,7 @@ export const RAW_EDITOR_CAPACITOR_CSS = `
     color: var(--view-fg, inherit);
     background-color: var(--view-bg, transparent);
     color-scheme: inherit;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-family: var(--font-family-mono, "Fira Code", "Fira Mono", "JetBrains Mono", "Cascadia Mono", "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono", "Roboto Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace);
     font-size: 0.8125rem;
     line-height: 1.5;
     z-index: 1;

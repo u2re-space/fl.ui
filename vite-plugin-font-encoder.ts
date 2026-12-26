@@ -15,10 +15,6 @@ import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
 import type { Plugin } from 'vite';
-import { fileURLToPath } from 'node:url';
-
-//
-const __dirname = import.meta?.dirname ?? fileURLToPath(new URL('.', import.meta.url));
 
 //
 interface FontEncoderOptions {
@@ -57,77 +53,62 @@ async function compressFile(inputPath: string, outputPath: string): Promise<void
     await pipeline(readStream, gzipStream, writeStream);
 }
 
-/**
- * Generate font metadata from filename
- */
-function parseFontMetadata(filename: string): {
+type ParsedFontMetadata = {
     family: string;
     style: string;
     weight: string | number;
-} {
-    const baseName = basename(filename, extname(filename));
+};
 
-    // Parse Inter font filenames
-    // Examples: InterVariable, InterVariable-Italic, Inter-Regular, InterDisplay-Bold
-    let family = 'Inter';
-    let style = 'normal';
-    let weight: string | number = 'normal';
+const FONT_WEIGHTS: Record<string, number> = {
+    Thin: 100,
+    ExtraLight: 200,
+    Light: 300,
+    Regular: 400,
+    Medium: 500,
+    SemiBold: 600,
+    Bold: 700,
+    ExtraBold: 800,
+    Black: 900,
+};
+
+/**
+ * Generate font metadata from filename.
+ * Returns null for unsupported families (e.g. bundled extras) so the registry stays curated.
+ */
+export function parseFontMetadata(filename: string): ParsedFontMetadata | null {
+    const normalized = filename.replace(/\\/g, '/');
+    const baseName = basename(normalized, extname(normalized));
 
     if (baseName.includes('InterVariable')) {
-        family = 'InterVariable';
-        weight = '100 900'; // Variable font weight range
-        if (baseName.includes('Italic')) {
-            style = 'italic';
-        }
-    } else if (baseName.includes('InterDisplay')) {
-        family = 'InterDisplay';
-        // Extract weight from filename
-        const weightMatch = baseName.match(/(Thin|ExtraLight|Light|Regular|Medium|SemiBold|Bold|ExtraBold|Black)/);
-        if (weightMatch) {
-            const weightMap: Record<string, number> = {
-                'Thin': 100,
-                'ExtraLight': 200,
-                'Light': 300,
-                'Regular': 400,
-                'Medium': 500,
-                'SemiBold': 600,
-                'Bold': 700,
-                'ExtraBold': 800,
-                'Black': 900
-            };
-            weight = weightMap[weightMatch[1]] || 400;
-        }
-        if (baseName.includes('Italic')) {
-            style = 'italic';
-        }
-    } else if (baseName.startsWith('Inter-')) {
-        family = 'Inter';
-        const weightMatch = baseName.match(/(Thin|ExtraLight|Light|Regular|Medium|SemiBold|Bold|ExtraBold|Black)/);
-        if (weightMatch) {
-            const weightMap: Record<string, number> = {
-                'Thin': 100,
-                'ExtraLight': 200,
-                'Light': 300,
-                'Regular': 400,
-                'Medium': 500,
-                'SemiBold': 600,
-                'Bold': 700,
-                'ExtraBold': 800,
-                'Black': 900
-            };
-            weight = weightMap[weightMatch[1]] || 400;
-        }
-        if (baseName.includes('Italic')) {
-            style = 'italic';
-        }
+        return {
+            family: 'InterVariable',
+            style: baseName.includes('Italic') ? 'italic' : 'normal',
+            weight: '100 900',
+        };
     }
 
-    return { family, style, weight };
+    if (baseName.includes('InterDisplay') || baseName.startsWith('Inter-')) {
+        const weightMatch = baseName.match(/(Thin|ExtraLight|Light|Regular|Medium|SemiBold|Bold|ExtraBold|Black)/);
+        return {
+            family: baseName.includes('InterDisplay') ? 'InterDisplay' : 'Inter',
+            style: baseName.includes('Italic') ? 'italic' : 'normal',
+            weight: weightMatch ? FONT_WEIGHTS[weightMatch[1]] ?? 400 : 400,
+        };
+    }
+
+    // Only encode the single variable Fira Code face; static copies / Nerd Font variants
+    // under assets/fonts are intentionally not duplicated into the bundle.
+    if (baseName === 'FiraCode-VF' && normalized.includes('/variable/')) {
+        return { family: 'Fira Code', style: 'normal', weight: '300 700' };
+    }
+
+    return null;
 }
 
-/** Split Inter / InterDisplay / InterVariable so no single CRX chunk exceeds 2048 kB. */
+/** Split font families so no single chunk exceeds the 2048 kB minify warning. */
 export function fontRegistryShardId(key: string, family: string, style?: string | number): string {
     const italic = String(style || "").toLowerCase() === "italic" || /italic/i.test(key);
+    if (family === "Fira Code") return "mono";
     if (family === "InterVariable") return "variable";
     if (family === "InterDisplay") return italic ? "display-italic" : "display-roman";
     return italic ? "inter-italic" : "inter-roman";
@@ -139,6 +120,7 @@ const FONT_REGISTRY_SHARDS = [
     "inter-italic",
     "display-roman",
     "display-italic",
+    "mono",
 ] as const;
 
 type FontRegistryEntry = {
@@ -216,6 +198,7 @@ export const loadFontRegistryShards = async () => {
         loadShard(() => import("./font-registry-inter-italic")),
         loadShard(() => import("./font-registry-display-roman")),
         loadShard(() => import("./font-registry-display-italic")),
+        loadShard(() => import("./font-registry-mono")),
     ]);
     return Object.assign({}, ...parts.map((part) => part.fontRegistry));
 };
@@ -230,7 +213,7 @@ export const loadFontRegistryShards = async () => {
 export function fontEncoder(options: FontEncoderOptions): Plugin {
     const {
         fontDir,
-        outputFile = resolve(fontDir, './src/ts/font-registry.ts'),
+        outputFile = resolve(fontDir, './src/styles/font-registry.ts'),
         compress = false,
         fontConfig = {}
     } = options;
@@ -279,6 +262,7 @@ export function fontEncoder(options: FontEncoderOptions): Plugin {
             for (const fontPath of fontFiles) {
                 const relativePath = fontPath.replace(fontDir + '/', '');
                 const metadata = parseFontMetadata(fontPath);
+                if (!metadata) continue;
 
                 // Check if custom config exists
                 const customConfig = fontConfig[relativePath];
@@ -341,13 +325,3 @@ export function fontEncoder(options: FontEncoderOptions): Plugin {
     };
 }
 
-
-//
-const encoder: any = fontEncoder({
-    fontDir: resolve(__dirname, "./assets/fonts"),
-    outputFile: resolve(__dirname, "./src/ts/font-registry.ts"),
-    compress: true // woff2 files are already compressed
-});
-
-//
-encoder.buildStart?.();

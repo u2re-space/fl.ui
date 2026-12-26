@@ -15,6 +15,7 @@ export const loadFontRegistryShards = async () => {
         loadShard(() => import("./font-registry-inter-italic")),
         loadShard(() => import("./font-registry-display-roman")),
         loadShard(() => import("./font-registry-display-italic")),
+        loadShard(() => import("./font-registry-mono")),
     ]);
     return Object.assign({}, ...parts.map((part) => part.fontRegistry));
 };

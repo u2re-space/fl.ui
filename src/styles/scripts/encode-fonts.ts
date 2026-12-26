@@ -6,10 +6,11 @@
  */
 
 import { readFile, mkdir, readdir } from 'node:fs/promises';
-import { resolve, dirname, basename, extname } from 'node:path';
+import { resolve, dirname } from 'node:path';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
+import { parseFontMetadata, writeFontRegistryShards } from '../../../vite-plugin-font-encoder.ts';
 
 interface FontMetadata {
     base64: string;
@@ -30,46 +31,6 @@ async function compressFile(inputPath: string, outputPath: string): Promise<void
     const writeStream = createWriteStream(outputPath);
     const gzipStream = createGzip({ level: 9 });
     await pipeline(readStream, gzipStream, writeStream);
-}
-
-function parseFontMetadata(filename: string): {
-    family: string;
-    style: string;
-    weight: string | number;
-} {
-    const baseName = basename(filename, extname(filename));
-    let family = 'Inter';
-    let style = 'normal';
-    let weight: string | number = 'normal';
-
-    if (baseName.includes('InterVariable')) {
-        family = 'InterVariable';
-        weight = '100 900';
-        if (baseName.includes('Italic')) style = 'italic';
-    } else if (baseName.includes('InterDisplay')) {
-        family = 'InterDisplay';
-        const weightMatch = baseName.match(/(Thin|ExtraLight|Light|Regular|Medium|SemiBold|Bold|ExtraBold|Black)/);
-        if (weightMatch) {
-            const weightMap: Record<string, number> = {
-                'Thin': 100, 'ExtraLight': 200, 'Light': 300, 'Regular': 400,
-                'Medium': 500, 'SemiBold': 600, 'Bold': 700, 'ExtraBold': 800, 'Black': 900
-            };
-            weight = weightMap[weightMatch[1]] || 400;
-        }
-        if (baseName.includes('Italic')) style = 'italic';
-    } else if (baseName.startsWith('Inter-')) {
-        family = 'Inter';
-        const weightMatch = baseName.match(/(Thin|ExtraLight|Light|Regular|Medium|SemiBold|Bold|ExtraBold|Black)/);
-        if (weightMatch) {
-            const weightMap: Record<string, number> = {
-                'Thin': 100, 'ExtraLight': 200, 'Light': 300, 'Regular': 400,
-                'Medium': 500, 'SemiBold': 600, 'Bold': 700, 'ExtraBold': 800, 'Black': 900
-            };
-            weight = weightMap[weightMatch[1]] || 400;
-        }
-        if (baseName.includes('Italic')) style = 'italic';
-    }
-    return { family, style, weight };
 }
 
 async function scanFontDirectory(dir: string): Promise<string[]> {
@@ -104,6 +65,7 @@ async function encodeFonts(fontDir: string, outputFile: string, compress: boolea
     for (const fontPath of fontFiles) {
         const relativePath = fontPath.replace(resolve(fontDir) + '/', '');
         const metadata = parseFontMetadata(fontPath);
+        if (!metadata) continue;
         console.log(`[font-encoder] Processing: ${relativePath}`);
 
         let base64: string;
@@ -131,16 +93,15 @@ async function encodeFonts(fontDir: string, outputFile: string, compress: boolea
         });
     }
 
-    const { writeFontRegistryShards } = await import("../../../vite-plugin-font-encoder.ts");
     await writeFontRegistryShards(outputFile, generatedFonts);
 
     console.log(`[font-encoder] Generated font registry with ${generatedFonts.length} fonts`);
     console.log(`[font-encoder] Output file: ${outputFile}`);
 }
 
-const __dirname = resolve(import.meta.dirname, '../');
-const fontDir = resolve(__dirname, './assets/fonts');
-const outputFile = resolve(__dirname, './src/ts/font-registry.ts');
+const projectRoot = resolve(import.meta.dirname, '../../..');
+const fontDir = resolve(projectRoot, './assets/fonts');
+const outputFile = resolve(projectRoot, './src/styles/font-registry.ts');
 const compress = process.argv.includes('--compress');
 
 encodeFonts(fontDir, outputFile, compress)
