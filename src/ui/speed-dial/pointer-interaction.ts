@@ -11,8 +11,7 @@ import {
     logicalToVisualSpan,
     markOccupiedSpan,
     normalizeSpan,
-    pointToLogicalCell,
-    pointToVisualCell,
+    pointToVisualOrigin,
     visualCellToLogicalOrigin,
     type GridCell,
     type GridLayout,
@@ -173,7 +172,8 @@ export const bindPointerInteraction = (
     let pointerId: number | null = null;
     let pointerDownAt: [number, number] | null = null;
     let grabOffset: [number, number] = [0, 0];
-    // WHY: On touch, transformed tile center can lag; drop must prefer last move client coords.
+    // Pointer → tile-center offset stays constant during drag (independent of CSS scale/lag).
+    let centerOffset: [number, number] = [0, 0];
     let lastPointerClient: [number, number] | null = null;
     let dragging = false;
     let suppressClickUntil = 0;
@@ -219,29 +219,19 @@ export const bindPointerInteraction = (
         return options.getLayout();
     };
 
-    const getDropCell = (_clientPoint: [number, number]): GridCell => {
+    const getDropCell = (clientPoint: [number, number]): GridCell => {
         const grid = iconGrid();
         if (!grid) return liveCell();
         const layout = liveLogicalLayout(grid);
         const orient = options.getOrient();
         const span = itemSpan();
-        const [spanX, spanY] = logicalToVisualSpan(span, orient);
-        const wide = spanX > 1 || spanY > 1;
-        /* WHY: live box includes --drag-x/y. Reconstructing from grabOffset after
-         * clearPointer (or :active scale from 50%) put the search bar under the cursor. */
-        const rect = node.getBoundingClientRect();
-        const sample: [number, number] = wide
-            ? [rect.left, rect.top]
-            : centerOf(rect);
-        const { point, size } = getGridContentPoint(grid, sample);
-        const preferred = wide
-            ? visualCellToLogicalOrigin(
-                  pointToVisualCell(point, size, layout, orient, "floor"),
-                  span,
-                  layout,
-                  orient
-              )
-            : pointToLogicalCell(point, size, layout, orient, "round");
+        const center: [number, number] = [
+            clientPoint[0] + centerOffset[0],
+            clientPoint[1] + centerOffset[1]
+        ];
+        const { point, size } = getGridContentPoint(grid, center);
+        const visualOrigin = pointToVisualOrigin(point, size, layout, orient, span, "round");
+        const preferred = visualCellToLogicalOrigin(visualOrigin, span, layout, orient);
         return findNearestFreeRect(
             preferred,
             span,
@@ -278,6 +268,7 @@ export const bindPointerInteraction = (
         pointerId = null;
         pointerDownAt = null;
         grabOffset = [0, 0];
+        centerOffset = [0, 0];
         lastPointerClient = null;
     };
 
@@ -291,6 +282,10 @@ export const bindPointerInteraction = (
         options.item.cell = liveCell();
         const rect = node.getBoundingClientRect();
         grabOffset = [event.clientX - rect.left, event.clientY - rect.top];
+        centerOffset = [
+            rect.left + rect.width / 2 - event.clientX,
+            rect.top + rect.height / 2 - event.clientY
+        ];
         node.style.setProperty("--sd-grab-ox", `${grabOffset[0]}px`);
         node.style.setProperty("--sd-grab-oy", `${grabOffset[1]}px`);
         node.setPointerCapture?.(event.pointerId);

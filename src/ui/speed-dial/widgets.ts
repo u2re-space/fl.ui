@@ -372,20 +372,35 @@ export const runWidgetSearch = (
     window.open(href, "_blank", "noopener,noreferrer");
 };
 
+const WIDGET_RESIZE_ANCHORS = ["nw", "ne", "sw", "se"] as const;
+type WidgetResizeAnchor = (typeof WIDGET_RESIZE_ANCHORS)[number];
+
+const WIDGET_RESIZE_LABEL: Record<WidgetResizeAnchor, string> = {
+    nw: "top left",
+    ne: "top right",
+    sw: "bottom left",
+    se: "bottom right"
+};
+
 const ensureWidgetChrome = (el: HTMLElement): void => {
     /* WHY: desktop/CRX need a dedicated grab strip — clock text and search input are poor hit targets. */
-    if (!el.querySelector(".sd-widget-chrome")) {
-        const chrome = document.createElement("div");
+    let chrome = el.querySelector<HTMLElement>(".sd-widget-chrome");
+    if (!chrome) {
+        chrome = document.createElement("div");
         chrome.className = "sd-widget-chrome";
-        chrome.title = "Move widget";
         el.append(chrome);
     }
-    if (!el.querySelector(".sd-widget-resize")) {
+    chrome.title = "Drag to move widget";
+    chrome.setAttribute("data-widget-drag-handle", "top");
+    el.querySelectorAll<HTMLElement>(".sd-widget-resize:not([data-anchor])").forEach((node) => node.remove());
+    for (const anchor of WIDGET_RESIZE_ANCHORS) {
+        if (el.querySelector(`.sd-widget-resize[data-anchor="${anchor}"]`)) continue;
         const handle = document.createElement("button");
         handle.type = "button";
         handle.className = "sd-widget-resize";
-        handle.title = "Resize widget";
-        handle.setAttribute("aria-label", "Resize widget");
+        handle.dataset.anchor = anchor;
+        handle.title = `Resize widget (${WIDGET_RESIZE_LABEL[anchor]})`;
+        handle.setAttribute("aria-label", `Resize widget (${WIDGET_RESIZE_LABEL[anchor]})`);
         handle.addEventListener("pointerdown", (ev) => ev.stopPropagation());
         el.append(handle);
     }
@@ -703,24 +718,13 @@ export const bindWidgetResize = (
     hooks: { refresh: () => void }
 ): void => {
     if (host.dataset.widgetResizeBound === "1") return;
-    const handle = host.querySelector<HTMLElement>(".sd-widget-resize");
-    if (!handle) return;
+    const handles = Array.from(host.querySelectorAll<HTMLElement>(".sd-widget-resize"));
+    if (!handles.length) return;
     host.dataset.widgetResizeBound = "1";
-    let pointerId: number | null = null;
-    let start: {
-        x: number;
-        y: number;
-        visualOrigin: GridCell;
-        visualSpan: GridSpan;
-        cellW: number;
-        cellH: number;
-        orient: ReturnType<typeof normalizeOrient>;
-        layout: [number, number];
-        maxVisX: number;
-        maxVisY: number;
-    } | null = null;
 
-    const readVisualCellSize = (orient: ReturnType<typeof normalizeOrient>): { cellW: number; cellH: number; visualSpan: GridSpan } => {
+    const readVisualCellSize = (
+        orient: ReturnType<typeof normalizeOrient>
+    ): { cellW: number; cellH: number; visualSpan: GridSpan } => {
         const rect = host.getBoundingClientRect();
         const cs = getComputedStyle(host);
         const rawX = host.style.getPropertyValue("--cell-span-x") || cs.getPropertyValue("--cell-span-x");
@@ -741,75 +745,125 @@ export const bindWidgetResize = (
         return [Math.max(0, (Number.isFinite(col) ? col : 1) - 1), Math.max(0, (Number.isFinite(row) ? row : 1) - 1)];
     };
 
-    handle.addEventListener("pointerdown", (ev) => {
-        if (ev.button !== 0 || isTilesLocked()) return;
-        ev.preventDefault();
-        ev.stopPropagation();
-        pointerId = ev.pointerId;
-        handle.setPointerCapture?.(ev.pointerId);
-        const root = host.closest<HTMLElement>(".speed-dial-root");
-        const orient = normalizeOrient(root?.dataset.orient || root?.style.getPropertyValue("--orient"));
-        const grid = host.closest<HTMLElement>(".speed-dial-grid");
-        const layout: [number, number] = [
-            Math.max(1, Math.floor(Number(grid?.dataset.gridColumns || root?.style.getPropertyValue("--layout-c")) || 4)),
-            Math.max(1, Math.floor(Number(grid?.dataset.gridRows || root?.style.getPropertyValue("--layout-r")) || 8))
-        ];
-        const [visCols, visRows] = visualLayout(layout, orient);
-        const size = readVisualCellSize(orient);
-        const visualOrigin = readVisualOrigin();
-        start = {
-            x: ev.clientX,
-            y: ev.clientY,
-            visualOrigin,
-            visualSpan: size.visualSpan,
-            cellW: size.cellW,
-            cellH: size.cellH,
-            orient,
-            layout,
-            maxVisX: Math.max(1, visCols - visualOrigin[0]),
-            maxVisY: Math.max(1, visRows - visualOrigin[1])
+    const bindHandle = (handle: HTMLElement): void => {
+        const anchor = String(handle.dataset.anchor || "se").toLowerCase() as WidgetResizeAnchor;
+        const west = anchor.includes("w");
+        const east = anchor.includes("e");
+        const north = anchor.includes("n");
+        const south = anchor.includes("s");
+        let pointerId: number | null = null;
+        let start: {
+            x: number;
+            y: number;
+            visualOrigin: GridCell;
+            visualSpan: GridSpan;
+            cellW: number;
+            cellH: number;
+            orient: ReturnType<typeof normalizeOrient>;
+            layout: [number, number];
+            visCols: number;
+            visRows: number;
+        } | null = null;
+
+        handle.addEventListener("pointerdown", (ev) => {
+            if (ev.button !== 0 || isTilesLocked()) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            pointerId = ev.pointerId;
+            handle.setPointerCapture?.(ev.pointerId);
+            const root = host.closest<HTMLElement>(".speed-dial-root");
+            const orient = normalizeOrient(root?.dataset.orient || root?.style.getPropertyValue("--orient"));
+            const grid = host.closest<HTMLElement>(".speed-dial-grid");
+            const layout: [number, number] = [
+                Math.max(1, Math.floor(Number(grid?.dataset.gridColumns || root?.style.getPropertyValue("--layout-c")) || 4)),
+                Math.max(1, Math.floor(Number(grid?.dataset.gridRows || root?.style.getPropertyValue("--layout-r")) || 8))
+            ];
+            const [visCols, visRows] = visualLayout(layout, orient);
+            const size = readVisualCellSize(orient);
+            const visualOrigin = readVisualOrigin();
+            start = {
+                x: ev.clientX,
+                y: ev.clientY,
+                visualOrigin,
+                visualSpan: size.visualSpan,
+                cellW: size.cellW,
+                cellH: size.cellH,
+                orient,
+                layout,
+                visCols,
+                visRows
+            };
+            host.dataset.resizing = "1";
+        });
+
+        handle.addEventListener("pointermove", (ev) => {
+            if (pointerId !== ev.pointerId || !start) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            const dxCells = Math.round((ev.clientX - start.x) / start.cellW);
+            const dyCells = Math.round((ev.clientY - start.y) / start.cellH);
+            const [origX, origY] = start.visualOrigin;
+            const [spanX, spanY] = start.visualSpan;
+            let nextVisX = origX;
+            let nextVisY = origY;
+            let nextSpanX = spanX;
+            let nextSpanY = spanY;
+
+            if (west) {
+                const westEdge = Math.max(0, Math.min(origX + spanX - 1, origX + dxCells));
+                nextVisX = westEdge;
+                nextSpanX = origX + spanX - westEdge;
+            } else if (east) {
+                nextSpanX = Math.max(1, Math.min(start.visCols - origX, spanX + dxCells));
+            }
+            if (north) {
+                const northEdge = Math.max(0, Math.min(origY + spanY - 1, origY + dyCells));
+                nextVisY = northEdge;
+                nextSpanY = origY + spanY - northEdge;
+            } else if (south) {
+                nextSpanY = Math.max(1, Math.min(start.visRows - origY, spanY + dyCells));
+            }
+
+            const logicalSpan = logicalToVisualSpan([nextSpanX, nextSpanY], start.orient);
+            const logicalOrigin = visualCellToLogicalOrigin(
+                [nextVisX, nextVisY],
+                logicalSpan,
+                start.layout,
+                start.orient
+            );
+            const currentCell = [
+                Math.floor(Number(item.cell?.[0]) || 0),
+                Math.floor(Number(item.cell?.[1]) || 0)
+            ];
+            const currentSpan = getItemSpan(item.id);
+            const cellChanged = currentCell[0] !== logicalOrigin[0] || currentCell[1] !== logicalOrigin[1];
+            const spanChanged = currentSpan[0] !== logicalSpan[0] || currentSpan[1] !== logicalSpan[1];
+            if (!cellChanged && !spanChanged) return;
+            if (cellChanged && item.cell) {
+                item.cell[0] = logicalOrigin[0];
+                item.cell[1] = logicalOrigin[1];
+            }
+            setItemSpan(item.id, logicalSpan);
+            markSpeedDialUserEditBeforeHydrate();
+            hooks.refresh();
+        });
+
+        const endResize = (ev: PointerEvent): void => {
+            if (pointerId !== ev.pointerId) return;
+            pointerId = null;
+            start = null;
+            delete host.dataset.resizing;
+            handle.releasePointerCapture?.(ev.pointerId);
+            markSpeedDialUserEditBeforeHydrate();
+            persistSpeedDialItems();
+            persistSpeedDialMeta();
+            hooks.refresh();
         };
-        host.dataset.resizing = "1";
-    });
-
-    handle.addEventListener("pointermove", (ev) => {
-        if (pointerId !== ev.pointerId || !start) return;
-        ev.preventDefault();
-        ev.stopPropagation();
-        const nextVisX = Math.max(1, Math.min(start.maxVisX, start.visualSpan[0] + Math.round((ev.clientX - start.x) / start.cellW)));
-        const nextVisY = Math.max(1, Math.min(start.maxVisY, start.visualSpan[1] + Math.round((ev.clientY - start.y) / start.cellH)));
-        const logicalSpan = logicalToVisualSpan([nextVisX, nextVisY], start.orient);
-        const logicalOrigin = visualCellToLogicalOrigin(start.visualOrigin, logicalSpan, start.layout, start.orient);
-        const currentCell = [
-            Math.floor(Number(item.cell?.[0]) || 0),
-            Math.floor(Number(item.cell?.[1]) || 0)
-        ];
-        const currentSpan = getItemSpan(item.id);
-        const cellChanged = currentCell[0] !== logicalOrigin[0] || currentCell[1] !== logicalOrigin[1];
-        const spanChanged = currentSpan[0] !== logicalSpan[0] || currentSpan[1] !== logicalSpan[1];
-        if (!cellChanged && !spanChanged) return;
-        if (cellChanged && item.cell) {
-            item.cell[0] = logicalOrigin[0];
-            item.cell[1] = logicalOrigin[1];
-        }
-        setItemSpan(item.id, logicalSpan);
-        markSpeedDialUserEditBeforeHydrate();
-        hooks.refresh();
-    });
-
-    const endResize = (ev: PointerEvent): void => {
-        if (pointerId !== ev.pointerId) return;
-        pointerId = null;
-        start = null;
-        delete host.dataset.resizing;
-        handle.releasePointerCapture?.(ev.pointerId);
-        markSpeedDialUserEditBeforeHydrate();
-        persistSpeedDialItems();
-        persistSpeedDialMeta();
-        hooks.refresh();
+        handle.addEventListener("pointerup", endResize);
+        handle.addEventListener("pointercancel", endResize);
     };
-    handle.addEventListener("pointerup", endResize);
-    handle.addEventListener("pointercancel", endResize);
+
+    handles.forEach(bindHandle);
 };
 
 export const releaseAndroidWidget = (item: SpeedDialItem): void => {

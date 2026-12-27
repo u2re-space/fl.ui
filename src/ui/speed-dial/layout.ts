@@ -149,6 +149,35 @@ export const pointToLogicalCell = (
 };
 
 /**
+ * Resolve a local point in the visible grid content box to the visual origin of
+ * a spanned rectangle centered on that point. Unlike top-left `floor`, this
+ * gives the same half-cell hysteresis on both axes and for every span/orient.
+ */
+export const pointToVisualOrigin = (
+    point: [number, number],
+    size: [number, number],
+    layout: GridLayout | readonly number[] | null | undefined,
+    orient: unknown,
+    span: GridSpan | readonly number[] | null | undefined,
+    mode: "floor" | "round" = "round"
+): GridCell => {
+    const visible = visualLayout(layout, orient);
+    const width = Math.max(1, Number(size?.[0]) || 1);
+    const height = Math.max(1, Number(size?.[1]) || 1);
+    const [logicalX, logicalY] = normalizeSpan(span);
+    const [spanX, spanY] = normalizeOrient(orient) % 2 ? [logicalY, logicalX] : [logicalX, logicalY];
+    const projectOrigin = (ratio: number, spanCells: number, count: number): number => {
+        const origin = ratio * count - spanCells / 2;
+        const maxOrigin = Math.max(0, count - spanCells);
+        return clamp(mode === "round" ? Math.round(origin) : Math.floor(origin), 0, maxOrigin);
+    };
+    return [
+        projectOrigin(clamp((Number(point?.[0]) || 0) / width, 0, 1), spanX, visible[0]),
+        projectOrigin(clamp((Number(point?.[1]) || 0) / height, 0, 1), spanY, visible[1])
+    ];
+};
+
+/**
  * Visual top-left cell of a logical rectangle. The logical origin maps to a
  * different visual corner on rotated orientations, so grid placement must use
  * this origin for multi-cell items.

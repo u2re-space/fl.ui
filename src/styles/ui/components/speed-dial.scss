@@ -443,15 +443,17 @@
         pointer-events: auto;
         /* INVARIANT: wallpaper contrast + Canvas ring — readable on light and dark wallpaper. */
         --sd-widget-ink: var(--wallpaper-contrast-color, var(--env-launcher-fg, CanvasText));
-        --sd-widget-chip: color-mix(in oklab, Canvas 72%, var(--sd-widget-ink) 28%);
-        --sd-widget-ring: color-mix(in oklab, var(--sd-widget-ink) 55%, Canvas 45%);
+        --sd-widget-chip: color-mix(in oklab, Canvas 76%, var(--sd-widget-ink) 24%);
+        --sd-widget-ring: color-mix(in oklab, var(--sd-widget-ink) 42%, transparent);
+        --sd-widget-handle-shadow: 0 2px 9px -3px color-mix(in oklab, #000 42%, transparent);
+        --corner-mark-inset: 0.32rem;
     }
 
     .sd-widget-chrome {
         position: absolute;
         inset-inline: 0;
         inset-block-start: 0;
-        block-size: 1.45rem;
+        block-size: 1.55rem;
         z-index: 4;
         display: grid;
         place-items: center;
@@ -459,53 +461,134 @@
         touch-action: none;
         background: transparent;
 
+        &:active {
+            cursor: grabbing;
+        }
+
         &::before {
             content: "";
-            inline-size: 2.4rem;
-            block-size: 0.32rem;
+            inline-size: 2.7rem;
+            block-size: 0.58rem;
             border-radius: var(--radius-full);
-            background: var(--sd-widget-chip);
-            box-shadow: 0 0 0 1px var(--sd-widget-ring);
-            /* WHY: a faint rest hint so the grab strip is findable with a mouse. */
-            opacity: 0.01;
-            transition: opacity 120ms ease;
+            background-color: var(--sd-widget-chip);
+            background-image: radial-gradient(
+                circle,
+                var(--sd-widget-ink) 0 1px,
+                transparent 1.25px
+            );
+            background-size: 0.42rem 0.42rem;
+            background-position: center;
+            box-shadow:
+                0 0 0 1px var(--sd-widget-ring),
+                var(--sd-widget-handle-shadow);
+            opacity: 0.42;
+            transform: scale(0.92);
+            transition:
+                opacity 140ms ease,
+                transform 140ms ease,
+                box-shadow 140ms ease;
         }
     }
 
     .sd-widget-resize {
         position: absolute;
-        inset-inline-end: 0.15rem;
-        inset-block-end: 0.15rem;
-        z-index: 5;
-        inline-size: 1.35rem;
-        block-size: 1.35rem;
+        z-index: 6;
+        inline-size: 1.4rem;
+        block-size: 1.4rem;
         padding: 0;
-        border: none;
-        border-radius: 0.35rem;
+        border: 1px solid var(--sd-widget-ring);
+        border-radius: 50%;
         cursor: nwse-resize;
         touch-action: none;
         background: var(--sd-widget-chip);
-        box-shadow: 0 0 0 1px var(--sd-widget-ring);
+        box-shadow:
+            var(--sd-widget-handle-shadow),
+            inset 0 0 0 1px color-mix(in oklab, Canvas 55%, transparent);
+        -webkit-backdrop-filter: blur(8px);
+        backdrop-filter: blur(8px);
         opacity: 0;
-        transition: opacity 120ms ease;
+        transform: scale(0.82);
+        transition:
+            opacity 140ms ease,
+            transform 140ms ease,
+            background-color 140ms ease;
+
+        &:hover,
+        &:focus-visible {
+            background: color-mix(in oklab, Canvas 86%, var(--sd-widget-ink) 14%);
+            outline: none;
+            transform: scale(1.04);
+        }
 
         &::before {
             content: "";
             position: absolute;
-            inset-inline-end: 0.22rem;
-            inset-block-end: 0.22rem;
-            inline-size: 0.5rem;
-            block-size: 0.5rem;
-            border-inline-end: 2px solid var(--sd-widget-ink);
-            border-block-end: 2px solid var(--sd-widget-ink);
-            border-radius: 0 0 0.08rem 0;
+            inline-size: 0.48rem;
+            block-size: 0.48rem;
+            border: 0 solid var(--sd-widget-ink);
             filter: drop-shadow(0 0 1px Canvas);
         }
 
         &::after {
             content: "";
             position: absolute;
-            inset: -0.45rem;
+            inset: -0.5rem;
+        }
+
+        &[data-anchor="se"] {
+            inset-inline-end: 0.22rem;
+            inset-block-end: 0.22rem;
+            cursor: nwse-resize;
+
+            &::before {
+                inset-inline-end: var(--corner-mark-inset);
+                inset-block-end: var(--corner-mark-inset);
+                border-inline-end-width: 2px;
+                border-block-end-width: 2px;
+                border-end-end-radius: 0.12rem;
+            }
+        }
+
+        &[data-anchor="sw"] {
+            inset-inline-start: 0.22rem;
+            inset-block-end: 0.22rem;
+            cursor: nesw-resize;
+
+            &::before {
+                inset-inline-start: var(--corner-mark-inset);
+                inset-block-end: var(--corner-mark-inset);
+                border-inline-start-width: 2px;
+                border-block-end-width: 2px;
+                border-end-start-radius: 0.12rem;
+            }
+        }
+
+        &[data-anchor="ne"] {
+            inset-inline-end: 0.22rem;
+            inset-block-start: 0.22rem;
+            cursor: nesw-resize;
+
+            &::before {
+                inset-inline-end: var(--corner-mark-inset);
+                inset-block-start: var(--corner-mark-inset);
+                border-inline-end-width: 2px;
+                border-block-start-width: 2px;
+                border-start-end-radius: 0.12rem;
+            }
+        }
+
+        &[data-anchor="nw"] {
+            inset-inline-start: 0.22rem;
+            inset-block-start: 0.22rem;
+            cursor: nwse-resize;
+
+            &::before {
+                inset-inline-start: var(--corner-mark-inset);
+                inset-block-start: var(--corner-mark-inset);
+                border-inline-start-width: 2px;
+                border-block-start-width: 2px;
+                border-start-start-radius: 0.12rem;
+            }
         }
     }
 
@@ -515,20 +598,42 @@
     .sd-widget-host[data-resizing],
     .sd-widget-host[data-interaction-state="onGrab"],
     .sd-widget-host[data-interaction-state="onMoving"] {
-        .sd-widget-chrome::before,
+        .sd-widget-chrome::before {
+            opacity: 1;
+            transform: scale(1);
+            box-shadow:
+                0 0 0 1px var(--sd-widget-ink),
+                var(--sd-widget-handle-shadow);
+        }
+
         .sd-widget-resize {
             opacity: 1;
+            transform: scale(1);
         }
     }
 
     @media (pointer: coarse) {
         .sd-widget-chrome {
             block-size: 2.1rem;
+
+            &::before {
+                inline-size: 3rem;
+                block-size: 0.68rem;
+                opacity: 0.52;
+                transform: scale(1);
+            }
         }
 
         .sd-widget-resize {
-            inline-size: 2.05rem;
-            block-size: 2.05rem;
+            --corner-mark-inset: 0.48rem;
+            inline-size: 1.95rem;
+            block-size: 1.95rem;
+            opacity: 0.55;
+            transform: scale(1);
+
+            &::after {
+                inset: -0.3rem;
+            }
         }
     }
 

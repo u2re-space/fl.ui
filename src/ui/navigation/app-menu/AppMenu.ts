@@ -188,6 +188,255 @@ async function resolveLauncherBridge(): Promise<LauncherBridgeApi | null> {
     }
 }
 
+type ChromeManagementAppInfo = {
+    id?: string;
+    name?: string;
+    shortName?: string;
+    type?: string;
+    enabled?: boolean;
+    isApp?: boolean;
+    appLaunchUrl?: string;
+    homepageUrl?: string;
+    icons?: Array<{ url?: string; size?: number }>;
+};
+
+type ChromeManagementApi = {
+    getAll?: (...args: unknown[]) => unknown;
+    launchApp?: (...args: unknown[]) => unknown;
+};
+
+export type PwaAppEntry = {
+    id: string;
+    name: string;
+    launchUrl?: string;
+    iconUrl?: string;
+    managementId?: string;
+    source?: "management" | "related" | string;
+};
+
+type PwaAppsApi = {
+    list: () => Promise<PwaAppEntry[]>;
+    open: (app: PwaAppEntry) => Promise<void>;
+};
+
+const chromeManagementLastError = (): Error | null => {
+    try {
+        const err = (globalThis as { chrome?: { runtime?: { lastError?: { message?: string } } } }).chrome
+            ?.runtime?.lastError;
+        return err ? new Error(String(err.message || err)) : null;
+    } catch {
+        return null;
+    }
+};
+
+const callChromeManagement = <T>(
+    api: ChromeManagementApi,
+    method: "getAll" | "launchApp",
+    ...args: unknown[]
+): Promise<T> => {
+    const fn = api[method] as ((...a: unknown[]) => unknown) | undefined;
+    if (typeof fn !== "function") return Promise.reject(new Error(`chrome.management.${method} missing`));
+    try {
+        const result = fn.apply(api, args);
+        if (result != null && typeof (result as Promise<T>).then === "function") {
+            return result as Promise<T>;
+        }
+    } catch (e) {
+        return Promise.reject(e);
+    }
+    return new Promise<T>((resolve, reject) => {
+        try {
+            (fn as (...a: unknown[]) => void).apply(api, [
+                ...args,
+                (res: T) => {
+                    const err = chromeManagementLastError();
+                    if (err) reject(err);
+                    else resolve(res);
+                }
+            ]);
+        } catch (e) {
+            reject(e);
+        }
+    });
+};
+
+const sendCrxRuntimeMessage = <T>(message: unknown): Promise<T | null> =>
+    new Promise<T | null>((resolve) => {
+        try {
+            const runtime = (globalThis as {
+                chrome?: {
+                    runtime?: {
+                        sendMessage?: (msg: unknown, cb: (response: T) => void) => void;
+                        lastError?: unknown;
+                    };
+                };
+            }).chrome?.runtime;
+            if (typeof runtime?.sendMessage !== "function") {
+                resolve(null);
+                return;
+            }
+            let settled = false;
+            const timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                resolve(null);
+            }, 2000);
+            runtime.sendMessage(message, (response: T) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                void runtime.lastError;
+                resolve((response as T) ?? null);
+            });
+        } catch {
+            resolve(null);
+        }
+    });
+
+const pickManagementIconUrl = (icons: ChromeManagementAppInfo["icons"]): string => {
+    const rows = (icons || []).filter((row) => String(row?.url || "").trim());
+    if (!rows.length) return "";
+    rows.sort((a, b) => (Number(b?.size) || 0) - (Number(a?.size) || 0));
+    const preferred = rows.find((row) => {
+        const size = Number(row?.size) || 0;
+        return size >= 48 && size <= 128;
+    });
+    return String((preferred || rows[0])?.url || "").trim();
+};
+
+/** Installed Chrome apps / PWAs exposed by chrome.management (CRX Start menu). */
+export function createChromePwaAppsApi(raw?: ChromeManagementApi | null): PwaAppsApi | null {
+    const api =
+        raw ||
+        (globalThis as { chrome?: { management?: ChromeManagementApi } }).chrome?.management ||
+        null;
+    if (typeof api?.getAll !== "function") return null;
+    let cache: { at: number; rows: PwaAppEntry[] } | null = null;
+    const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> =>
+        new Promise<T>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error("chrome.management timeout")), ms);
+            promise.then(
+                (value) => {
+                    clearTimeout(timer);
+                    resolve(value);
+                },
+                (err) => {
+                    clearTimeout(timer);
+                    reject(err);
+                }
+            );
+        });
+    return {
+        async list(): Promise<PwaAppEntry[]> {
+            if (cache && Date.now() - cache.at < 5_000) return cache.rows;
+            const merged: PwaAppEntry[] = [];
+            const seen = new Set<string>();
+            const add = (app: PwaAppEntry): void => {
+                const launch = String(app.launchUrl || "").trim();
+                const id = String(app.id || "").trim();
+                const name = String(app.name || "").trim();
+                if (!id || !name) return;
+                const key = launch
+                    ? `url:${launch.replace(/\/+$/g, "")}`
+                    : app.managementId
+                      ? `mgmt:${app.managementId}`
+                      : `id:${id}`;
+                if (seen.has(key)) return;
+                seen.add(key);
+                merged.push({
+                    id,
+                    name,
+                    launchUrl: launch || undefined,
+                    iconUrl: String(app.iconUrl || "").trim() || undefined,
+                    managementId: app.managementId ? String(app.managementId).trim() : undefined,
+                    source: app.source || (app.managementId ? "management" : "related")
+                });
+            };
+            const swResponse = await sendCrxRuntimeMessage<{ ok?: boolean; apps?: PwaAppEntry[] }>({
+                type: "crx:pwa-apps:list"
+            });
+            if (Array.isArray(swResponse?.apps)) {
+                for (const app of swResponse.apps) add(app);
+            }
+            let infos: ChromeManagementAppInfo[] = [];
+            try {
+                infos = await withTimeout(
+                    callChromeManagement<ChromeManagementAppInfo[]>(api, "getAll"),
+                    1500
+                );
+            } catch {
+                infos = [];
+            }
+            const ownId = (() => {
+                try {
+                    return String((globalThis as { chrome?: { runtime?: { id?: string } } }).chrome?.runtime?.id || "");
+                } catch {
+                    return "";
+                }
+            })();
+            for (const info of infos || []) {
+                const id = String(info?.id || "").trim();
+                if (!id || id === ownId) continue;
+                const type = String(info.type || "").toLowerCase();
+                const isApp =
+                    type === "hosted_app" ||
+                    type === "packaged_app" ||
+                    type === "legacy_packaged_app" ||
+                    info.isApp === true ||
+                    Boolean(String(info.appLaunchUrl || "").trim());
+                if (!isApp || info.enabled === false) continue;
+                const name = String(info.shortName || info.name || id).trim() || id;
+                const launchUrl = String(info.appLaunchUrl || info.homepageUrl || "").trim();
+                const iconUrl =
+                    pickManagementIconUrl(info.icons) ||
+                    (launchUrl
+                        ? resolveBookmarkDesktopIconUrl(
+                              { id: "", title: name, url: launchUrl },
+                              resolveBookmarksMenuApi()
+                          )
+                        : "");
+                add({
+                    id: `management:${id}`,
+                    managementId: id,
+                    name,
+                    launchUrl: launchUrl || undefined,
+                    iconUrl: iconUrl || undefined,
+                    source: "management"
+                });
+            }
+            merged.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+            cache = { at: Date.now(), rows: merged };
+            return merged;
+        },
+        async open(app: PwaAppEntry): Promise<void> {
+            const mgmtId = String(
+                app?.managementId || (app?.source !== "related" ? app?.id : "") || ""
+            ).trim();
+            if (mgmtId && typeof api.launchApp === "function") {
+                try {
+                    await callChromeManagement<void>(api, "launchApp", mgmtId);
+                    return;
+                } catch {
+                    /* fall back to appLaunchUrl when launchApp is unavailable for this app */
+                }
+            }
+            const url = String(app?.launchUrl || "").trim();
+            if (!url) throw new Error("PWA launch unavailable");
+            try {
+                const tabs = (globalThis as { chrome?: { tabs?: { create?: (o: { url: string }) => unknown } } })
+                    .chrome?.tabs;
+                if (typeof tabs?.create === "function") {
+                    await Promise.resolve(tabs.create({ url }));
+                    return;
+                }
+            } catch {
+                /* fall through */
+            }
+            globalThis.open?.(url, "_blank", "noopener,noreferrer");
+        }
+    };
+}
+
 function ensureDocumentStyles(): void {
     if (documentStylesApplied) return;
     documentStylesApplied = true;
@@ -1131,6 +1380,61 @@ function bindBookmarkTileContextMenu(
     });
 }
 
+function renderPwaAppTile(app: PwaAppEntry, api: PwaAppsApi): HTMLElement {
+    const tile = document.createElement("button");
+    tile.type = "button";
+    tile.className = "env-shell-app-menu__tile";
+    tile.dataset.pwaId = app.id;
+    tile.title = `${app.name} — launch app`;
+
+    const chromeKey = appMenuChromeKeyForPackage(`pwa:${app.id}`);
+    const iconPlate = document.createElement("span");
+    iconPlate.className = "env-shell-app-menu__tile-icon ui-ws-item-icon shaped";
+
+    const label = document.createElement("span");
+    label.className = "env-shell-app-menu__tile-label";
+    label.textContent = app.name;
+
+    tile.append(iconPlate, label);
+    paintAppMenuIconPlate(iconPlate, {
+        chrome: getAppMenuTileChrome(chromeKey),
+        fallbackGlyph: "app-window",
+        resourceUrl: app.iconUrl,
+        launcher: true
+    });
+
+    const launch = async (): Promise<void> => {
+        try {
+            await api.open(app);
+        } catch {
+            showError(`Unable to open “${app.name}”`);
+        }
+    };
+    tile.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        void launch();
+    });
+    tile.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openUnifiedContextMenu({
+            x: ev.clientX,
+            y: ev.clientY,
+            compact: true,
+            items: [
+                {
+                    id: "open-pwa",
+                    label: "Open",
+                    icon: "arrow-square-out",
+                    action: () => void launch()
+                }
+            ]
+        });
+    });
+    return tile;
+}
+
 function renderBookmarkTile(
     entry: BookmarkMenuEntry,
     api: BookmarksMenuApi,
@@ -1223,6 +1527,7 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
     ensureDocumentStyles();
 
     const mode = resolveAppMenuMode();
+    const pwaAppsApi = mode === "bookmarks" ? createChromePwaAppsApi() : null;
     const root = document.createElement("div");
     root.className = "env-shell-app-menu";
     root.hidden = true;
@@ -1297,10 +1602,11 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
     const search = document.createElement("input");
     search.type = "search";
     search.className = "env-shell-app-menu__search";
-    search.placeholder = mode === "bookmarks" ? "Search bookmarks" : "Search apps";
+    const searchPlaceholder = mode === "bookmarks" ? "Search bookmarks & apps" : "Search apps";
+    search.placeholder = searchPlaceholder;
     search.autocomplete = "off";
     search.inputMode = "search";
-    search.setAttribute("aria-label", mode === "bookmarks" ? "Search bookmarks" : "Search apps");
+    search.setAttribute("aria-label", searchPlaceholder);
 
     const tools = document.createElement("div");
     tools.className = "env-shell-app-menu__tools";
@@ -1339,7 +1645,16 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
 
     const leftCol = document.createElement("div");
     leftCol.className = "env-shell-app-menu__start-left";
-    leftCol.setAttribute("aria-label", "Pinned and recent bookmarks");
+    leftCol.setAttribute("aria-label", "Installed apps, pinned and recent bookmarks");
+
+    const appsHeading = document.createElement("div");
+    appsHeading.className = "env-shell-app-menu__start-heading";
+    appsHeading.textContent = "Apps";
+    appsHeading.hidden = mode !== "bookmarks";
+
+    const appsList = document.createElement("div");
+    appsList.className = "env-shell-app-menu__start-recent env-shell-app-menu__start-apps";
+    appsList.hidden = mode !== "bookmarks";
 
     const pinnedHeading = document.createElement("div");
     pinnedHeading.className = "env-shell-app-menu__start-heading";
@@ -1355,7 +1670,7 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
     const recentList = document.createElement("div");
     recentList.className = "env-shell-app-menu__start-recent";
 
-    leftCol.append(pinnedHeading, pinnedList, recentHeading, recentList);
+    leftCol.append(appsHeading, appsList, pinnedHeading, pinnedList, recentHeading, recentList);
 
     const rightCol = document.createElement("div");
     rightCol.className = "env-shell-app-menu__start-right";
@@ -1623,6 +1938,53 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
             }
         };
 
+        const fillAppsSection = async (genSnapshot: number): Promise<void> => {
+            const appendNotice = (text: string): void => {
+                const empty = document.createElement("p");
+                empty.className = "env-shell-app-menu__empty env-shell-app-menu__empty--compact";
+                empty.textContent = text;
+                appsList.appendChild(empty);
+            };
+            if (!pwaAppsApi) {
+                appsHeading.hidden = false;
+                appsList.hidden = false;
+                appsList.replaceChildren();
+                appendNotice("Reload extension to enable installed apps");
+                return;
+            }
+            let apps: PwaAppEntry[] = [];
+            let failed = false;
+            try {
+                apps = await pwaAppsApi.list();
+            } catch {
+                failed = true;
+                apps = [];
+            }
+            if (genSnapshot !== refreshGen) return;
+            const q = searchQuery.trim().toLowerCase();
+            const visible = q
+                ? apps.filter(
+                      (app) =>
+                          app.name.toLowerCase().includes(q) ||
+                          app.id.toLowerCase().includes(q) ||
+                          String(app.launchUrl || "").toLowerCase().includes(q)
+                  )
+                : apps;
+            appsHeading.hidden = false;
+            appsList.hidden = false;
+            appsList.replaceChildren();
+            if (!visible.length) {
+                if (failed) appendNotice("Apps list unavailable");
+                else if (apps.length && q) appendNotice("No matching apps");
+                else if (!apps.length) appendNotice("No installed apps");
+                return;
+            }
+            for (const app of visible) {
+                appsList.appendChild(renderPwaAppTile(app, pwaAppsApi));
+            }
+        };
+
+        void fillAppsSection(gen);
         fillLeftSection(pinnedList, readPinnedBookmarks(), "No pinned bookmarks");
         fillLeftSection(recentList, readRecentBookmarks(), "No recent bookmarks");
 
@@ -1794,6 +2156,7 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
     /* WHY: `[data-page]` covers the viewport, so outside-pointer never fires.
      * Treat a short tap on the drawer chrome/gaps as dismiss; ignore scroll/drag. */
     const APP_MENU_KEEP_OPEN_SEL = [
+        ".env-shell-app-menu__frame",
         ".env-shell-app-menu__tile",
         ".env-shell-app-menu__search",
         ".env-shell-app-menu__sort",

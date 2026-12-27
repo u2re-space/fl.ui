@@ -15,6 +15,7 @@ import {
     normalizeOrient,
     pointToLogicalCell,
     pointToVisualCell,
+    pointToVisualOrigin,
     relocateItemsToLayout,
     visualCellToLogicalOrigin,
     visualLayout,
@@ -132,6 +133,21 @@ test("pointToVisualCell stays the inverse of visualCellToLogicalOrigin for wide 
     const visualCell = pointToVisualCell([50, 50], size, layout, 1, "floor");
     assert.deepEqual(visualCell, [0, 0]);
     assert.deepEqual(visualCellToLogicalOrigin(visualCell, span, layout, 1), [2, 0]);
+});
+
+test("pointToVisualOrigin gives half-cell centered snapping for wide widgets", () => {
+    const layout: [number, number] = [4, 8];
+    const size: [number, number] = [400, 800];
+    const span: [number, number] = [2, 1];
+
+    // 2x1 widget at origin 0 has center at x=100; ±49px stays, ±51px moves one cell.
+    assert.deepEqual(pointToVisualOrigin([100, 50], size, layout, 0, span), [0, 0]);
+    assert.deepEqual(pointToVisualOrigin([149, 50], size, layout, 0, span), [0, 0]);
+    assert.deepEqual(pointToVisualOrigin([151, 50], size, layout, 0, span), [1, 0]);
+    assert.deepEqual(pointToVisualOrigin([49, 50], size, layout, 0, span), [0, 0]);
+    assert.deepEqual(pointToVisualOrigin([201, 50], size, layout, 0, span), [1, 0]);
+    assert.deepEqual(pointToVisualOrigin([249, 50], size, layout, 0, span), [1, 0]);
+    assert.deepEqual(pointToVisualOrigin([251, 50], size, layout, 0, span), [2, 0]);
 });
 
 test("resize visual span swaps to logical span on rotated orientations", () => {
