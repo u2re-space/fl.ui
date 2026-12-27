@@ -17,7 +17,17 @@ import {
     defaultOpenLinkTargetForHref,
     normalizeItemIconBitmapScale
 } from "./launcher-state";
+import {
+    ANDROID_WIDGET_CLICK_ACTION_OPTIONS,
+    DEFAULT_WIDGET_SEARCH_ENGINE,
+    WIDGET_CLOCK_ACTION_OPTIONS,
+    WIDGET_SEARCH_ENGINE_OPTIONS,
+    normalizeAndroidWidgetClickAction,
+    normalizeWidgetClockAction,
+    normalizeWidgetSearchEngine
+} from "./widgets";
 import { attachIconResourcePickButton } from "./icon-resource-picker";
+import { getLauncherBridgeForSpeedDial } from "./action-registry";
 
 /** WHY: Match context-menu pin — Settings may not have applied data-theme yet. */
 function resolveEditorTheme(): "light" | "dark" {
@@ -85,24 +95,36 @@ export type ShortcutEditorDraft = {
     view: string;
     href: string;
     description: string;
-    /** Tile shape: square, circle, squircle, wavy, shapeless */
+    /** Tile shape: circle, squircle, square, rounded, blob, hexagon, diamond, star, badge, heart, clover, flower, egg, tear, wavy, shapeless */
     shape: string;
     /** glyph | masked | masked-inverse | colored */
     iconDisplay: IconDisplayMode | string;
     /** Resource for non-glyph modes (URL / data: / android-icon:) */
     iconUrl: string;
     /**
-     * Per-tile bitmap zoom: `auto` | `fit` | `fill` | `zoom` | `max`.
+     * Per-tile bitmap zoom: `auto` | `compact` | `fit` | `fill` | `zoom` | `max` | `ultra` | `extreme`.
      */
     iconScale?: string;
     /** Open link: native immersive vs inline env window (same tab). */
     openLinkTarget: string;
     /** Android package for launch-app tiles — seeds icon picker variants. */
     packageName?: string;
+    /** Optional explicit activity for launch-app; blank = app default. */
+    componentName?: string;
+    /** Optional app shortcut id to launch instead of app default. */
+    shortcutId?: string;
     widgetKind?: string;
     spanCols?: number;
     spanRows?: number;
     clockFormat?: string;
+    clockAction?: string;
+    /** Native Android widget tap action: `native` (default) | `none` (pass to tile). */
+    androidWidgetClickAction?: string;
+    /** Tile Action executed when native widget tap passes through (requires Tap action = Do nothing). */
+    widgetAction?: string;
+    /** True when editing an actual widget tile (Action select edits secondary tile Action). */
+    widgetTile?: boolean;
+    searchEngine?: string;
     searchUrl?: string;
 };
 
@@ -238,6 +260,18 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
                     <label for="sd-edit-action">Action</label>
                     <select id="sd-edit-action" name="action"></select>
                 </div>
+                <div class="modal-field" data-field="launch-app-package">
+                    <label for="sd-edit-launch-package">App</label>
+                    <select id="sd-edit-launch-package" name="packageName"></select>
+                </div>
+                <div class="modal-field" data-field="launch-app-component">
+                    <label for="sd-edit-launch-component">Activity (optional)</label>
+                    <input id="sd-edit-launch-component" name="componentName" type="text" autocomplete="off" placeholder="Default app activity" />
+                </div>
+                <div class="modal-field" data-field="launch-app-shortcut">
+                    <label for="sd-edit-launch-shortcut">App shortcut (optional)</label>
+                    <select id="sd-edit-launch-shortcut" name="shortcutId"></select>
+                </div>
                 <div class="modal-field" data-field="view">
                     <label for="sd-edit-view">View</label>
                     <select id="sd-edit-view" name="view"></select>
@@ -282,8 +316,32 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
                         <option value="12h">12-hour</option>
                     </select>
                 </div>
+                <div class="modal-field" data-field="clock-action">
+                    <label for="sd-edit-clock-action">Clock click action</label>
+                    <select id="sd-edit-clock-action" name="clockAction">
+                        ${WIDGET_CLOCK_ACTION_OPTIONS.map(
+                            (o) => `<option value="${o.value}">${o.label}</option>`
+                        ).join("")}
+                    </select>
+                </div>
+                <div class="modal-field" data-field="android-widget-click-action">
+                    <label for="sd-edit-android-widget-click-action">Tap action</label>
+                    <select id="sd-edit-android-widget-click-action" name="androidWidgetClickAction">
+                        ${ANDROID_WIDGET_CLICK_ACTION_OPTIONS.map(
+                            (o) => `<option value="${o.value}">${o.label}</option>`
+                        ).join("")}
+                    </select>
+                </div>
+                <div class="modal-field" data-field="search-engine">
+                    <label for="sd-edit-search-engine">Search engine</label>
+                    <select id="sd-edit-search-engine" name="searchEngine">
+                        ${WIDGET_SEARCH_ENGINE_OPTIONS.map(
+                            (o) => `<option value="${o.value}">${o.label}</option>`
+                        ).join("")}
+                    </select>
+                </div>
                 <div class="modal-field" data-field="search-url">
-                    <label for="sd-edit-search-url">Search URL (%s = query)</label>
+                    <label for="sd-edit-search-url">Custom search URL (%s = query)</label>
                     <input id="sd-edit-search-url" name="searchUrl" type="url" placeholder="https://www.google.com/search?q=%s" />
                 </div>
                 <div class="modal-field">
@@ -321,6 +379,13 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
     const hrefInput = form?.querySelector('input[name="href"]') as HTMLInputElement | null;
     const openLinkTargetSelect = form?.querySelector('select[name="openLinkTarget"]') as HTMLSelectElement | null;
     const descriptionInput = form?.querySelector('textarea[name="description"]') as HTMLTextAreaElement | null;
+    const actionField = actionSelect?.closest(".modal-field") as HTMLElement | null;
+    const launchAppPackageField = form?.querySelector('[data-field="launch-app-package"]') as HTMLElement | null;
+    const launchAppComponentField = form?.querySelector('[data-field="launch-app-component"]') as HTMLElement | null;
+    const launchAppShortcutField = form?.querySelector('[data-field="launch-app-shortcut"]') as HTMLElement | null;
+    const launchPackageSelect = form?.querySelector('select[name="packageName"]') as HTMLSelectElement | null;
+    const launchComponentInput = form?.querySelector('input[name="componentName"]') as HTMLInputElement | null;
+    const launchShortcutSelect = form?.querySelector('select[name="shortcutId"]') as HTMLSelectElement | null;
     const viewField = form?.querySelector('[data-field="view"]') as HTMLElement | null;
     const hrefField = form?.querySelector('[data-field="href"]') as HTMLElement | null;
     const openLinkTargetField = form?.querySelector('[data-field="open-link-target"]') as HTMLElement | null;
@@ -329,11 +394,17 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
     const widgetKindField = form?.querySelector('[data-field="widget-kind"]') as HTMLElement | null;
     const spanField = form?.querySelector('[data-field="span"]') as HTMLElement | null;
     const clockFormatField = form?.querySelector('[data-field="clock-format"]') as HTMLElement | null;
+    const clockActionField = form?.querySelector('[data-field="clock-action"]') as HTMLElement | null;
+    const androidWidgetClickActionField = form?.querySelector('[data-field="android-widget-click-action"]') as HTMLElement | null;
+    const searchEngineField = form?.querySelector('[data-field="search-engine"]') as HTMLElement | null;
     const searchUrlField = form?.querySelector('[data-field="search-url"]') as HTMLElement | null;
     const widgetKindSelect = form?.querySelector('select[name="widgetKind"]') as HTMLSelectElement | null;
     const spanColsInput = form?.querySelector('input[name="spanCols"]') as HTMLInputElement | null;
     const spanRowsInput = form?.querySelector('input[name="spanRows"]') as HTMLInputElement | null;
     const clockFormatSelect = form?.querySelector('select[name="clockFormat"]') as HTMLSelectElement | null;
+    const clockActionSelect = form?.querySelector('select[name="clockAction"]') as HTMLSelectElement | null;
+    const androidWidgetClickActionSelect = form?.querySelector('select[name="androidWidgetClickAction"]') as HTMLSelectElement | null;
+    const searchEngineSelect = form?.querySelector('select[name="searchEngine"]') as HTMLSelectElement | null;
     const searchUrlInput = form?.querySelector('input[name="searchUrl"]') as HTMLInputElement | null;
 
     const packageNameOf = (): string => String(initial.packageName || "").trim();
@@ -358,6 +429,9 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
     const hrefValue = asDraftText(initial.href, "");
     const descriptionValue = asDraftText(initial.description, "");
     const actionValue = asDraftText(initial.action, "open-view");
+    const packageValue = asDraftText(initial.packageName, "");
+    const componentValue = asDraftText(initial.componentName, "");
+    const shortcutValue = asDraftText(initial.shortcutId, "");
     const viewValue = asDraftText(initial.view, "");
     const shapeVal = asDraftText(initial.shape, "squircle").toLowerCase();
     const iconDisplayVal = normalizeIconDisplay(initial.iconDisplay) || "glyph";
@@ -373,7 +447,20 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
     if (spanColsInput) spanColsInput.value = String(Math.max(1, Math.min(8, Number(initial.spanCols) || 1)));
     if (spanRowsInput) spanRowsInput.value = String(Math.max(1, Math.min(8, Number(initial.spanRows) || 1)));
     if (clockFormatSelect) clockFormatSelect.value = String(initial.clockFormat || "24h").toLowerCase() === "12h" ? "12h" : "24h";
-    fillTextControl(searchUrlInput, asDraftText(initial.searchUrl, ""));
+    if (clockActionSelect) clockActionSelect.value = normalizeWidgetClockAction(initial.clockAction);
+    if (androidWidgetClickActionSelect) {
+        androidWidgetClickActionSelect.value = normalizeAndroidWidgetClickAction(initial.androidWidgetClickAction);
+    }
+    const initialSearchUrl = asDraftText(initial.searchUrl, "");
+    if (searchEngineSelect) {
+        const explicitEngine = String(initial.searchEngine || "").trim();
+        searchEngineSelect.value = explicitEngine
+            ? normalizeWidgetSearchEngine(explicitEngine, initialSearchUrl ? "custom" : DEFAULT_WIDGET_SEARCH_ENGINE)
+            : initialSearchUrl
+              ? "custom"
+              : DEFAULT_WIDGET_SEARCH_ENGINE;
+    }
+    fillTextControl(searchUrlInput, initialSearchUrl);
 
     fillTextControl(labelInput, labelValue);
     fillTextControl(iconInput, iconValue);
@@ -411,22 +498,173 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
         if (autoHref) hrefInput.placeholder = `Auto: ${autoHref}`;
     }
     fillTextControl(descriptionInput, descriptionValue);
+    fillTextControl(launchComponentInput, componentValue);
 
     setSelectOptions(actionSelect, actionOptions, actionValue);
     setSelectOptions(viewSelect, viewOptions, viewValue, { value: "", label: "Choose view" });
+    setSelectOptions(
+        launchPackageSelect,
+        packageValue ? [{ value: packageValue, label: packageValue }] : [],
+        packageValue,
+        { value: "", label: "Choose app" }
+    );
+    setSelectOptions(
+        launchShortcutSelect,
+        shortcutValue ? [{ value: shortcutValue, label: shortcutValue }] : [],
+        shortcutValue,
+        { value: "", label: "None — launch app" }
+    );
+
+    const widgetLockedOriginal =
+        Boolean(initial.widgetTile) || (mode === "edit" && isWidgetAction(actionValue));
+    let widgetTile = widgetLockedOriginal;
+
+    let closed = false;
+    type LaunchAppOption = { packageName: string; label: string; componentName?: string };
+    let launchAppsLoaded = false;
+    let launchAppsLoading: Promise<void> | null = null;
+    let launchApps: LaunchAppOption[] = [];
+    const launchShortcutsCache = new Map<
+        string,
+        Array<{ packageName: string; shortcutId: string; label: string; enabled?: boolean }>
+    >();
+    let launchShortcutRequestSeq = 0;
+
+    const defaultComponentForPackage = (pkg: string): string => {
+        const app = launchApps.find((entry) => entry.packageName === pkg);
+        return String(app?.componentName || "").trim();
+    };
+
+    const syncDefaultComponentPlaceholder = (): void => {
+        if (!launchComponentInput) return;
+        const pkg = String(launchPackageSelect?.value || "").trim();
+        const def = defaultComponentForPackage(pkg);
+        launchComponentInput.placeholder = def ? `Default: ${def}` : "Default app activity";
+    };
+
+    const populateLaunchApps = (): void => {
+        if (!launchPackageSelect) return;
+        const current = String(launchPackageSelect.value || packageValue || "").trim();
+        const rows = launchApps.map((app) => ({
+            value: app.packageName,
+            label: app.label && app.label !== app.packageName ? `${app.label} — ${app.packageName}` : app.packageName
+        }));
+        if (current && !rows.some((row) => row.value === current)) {
+            rows.unshift({ value: current, label: `${current} (not in app list)` });
+        }
+        setSelectOptions(launchPackageSelect, rows, current, { value: "", label: "Choose app" });
+        syncDefaultComponentPlaceholder();
+    };
+
+    const ensureLaunchAppsLoaded = (): void => {
+        if (launchAppsLoaded || launchAppsLoading) return;
+        launchAppsLoading = (async () => {
+            try {
+                const bridge = await getLauncherBridgeForSpeedDial();
+                if (bridge?.launcherList) {
+                    const apps = await bridge.launcherList();
+                    launchApps = (apps || [])
+                        .map((app) => ({
+                            packageName: String(app.packageName || "").trim(),
+                            label: String(app.label || app.packageName || "").trim(),
+                            componentName: String(app.componentName || "").trim() || undefined
+                        }))
+                        .filter((app) => app.packageName);
+                }
+            } catch {
+                launchApps = [];
+            }
+            launchAppsLoaded = true;
+            launchAppsLoading = null;
+            if (!closed && modal.isConnected) populateLaunchApps();
+        })();
+    };
+
+    const populateLaunchShortcuts = (pkg: string, selectedId: string): void => {
+        if (!launchShortcutSelect) return;
+        const rows = (launchShortcutsCache.get(pkg) || []).map((sc) => ({
+            value: sc.shortcutId,
+            label: `${sc.label || sc.shortcutId}${sc.enabled === false ? " (disabled)" : ""}`
+        }));
+        if (selectedId && !rows.some((row) => row.value === selectedId)) {
+            rows.unshift({ value: selectedId, label: `${selectedId} (not found)` });
+        }
+        setSelectOptions(launchShortcutSelect, rows, selectedId, {
+            value: "",
+            label: pkg ? "None — launch app" : "Choose an app first"
+        });
+    };
+
+    const loadLaunchShortcuts = (pkg: string, selectedId: string): void => {
+        const packageName = String(pkg || "").trim();
+        const seq = ++launchShortcutRequestSeq;
+        if (!packageName) {
+            populateLaunchShortcuts("", "");
+            return;
+        }
+        if (launchShortcutsCache.has(packageName)) {
+            populateLaunchShortcuts(packageName, selectedId);
+            return;
+        }
+        populateLaunchShortcuts(packageName, selectedId);
+        void (async () => {
+            let list: Array<{ packageName: string; shortcutId: string; label: string; enabled?: boolean }> = [];
+            try {
+                const bridge = await getLauncherBridgeForSpeedDial();
+                if (bridge?.launcherListShortcuts) {
+                    list = (await bridge.launcherListShortcuts(packageName)) || [];
+                }
+            } catch {
+                list = [];
+            }
+            launchShortcutsCache.set(packageName, list);
+            if (seq !== launchShortcutRequestSeq || closed || !modal.isConnected) return;
+            if (String(launchPackageSelect?.value || "").trim() !== packageName) return;
+            populateLaunchShortcuts(packageName, String(launchShortcutSelect?.value || selectedId || "").trim());
+        })();
+    };
 
     const currentOpenTarget = () => String(openLinkTargetSelect?.value || olt || "inline");
 
     const syncFieldVisibility = () => {
-        const action = String(actionSelect?.value || "");
-        const widgetOn = isWidgetAction(action);
+        const action = String(actionSelect?.value || "widget");
+        const widgetOn = widgetTile;
         const kind = String(widgetKindSelect?.value || widgetKindVal || "clock");
-        if (viewField) viewField.hidden = !isViewAction(action) || widgetOn;
-        if (hrefField) hrefField.hidden = !isHrefAction(action) || widgetOn;
+        const tapAction = normalizeAndroidWidgetClickAction(androidWidgetClickActionSelect?.value);
+        const canAssignWidgetAction = widgetOn && kind === "android" && tapAction === "none";
+        const widgetActionLocked = widgetOn && !canAssignWidgetAction && widgetLockedOriginal;
+        const effectiveAction = widgetActionLocked ? "widget" : action;
+        if (actionSelect) {
+            actionSelect.disabled = widgetActionLocked;
+            if (actionField) {
+                actionField.setAttribute(
+                    "title",
+                    widgetActionLocked
+                        ? widgetOn && kind === "android"
+                            ? "Set Tap action to Do nothing to assign a tile action"
+                            : "Widget action is fixed for this widget"
+                        : ""
+                );
+                const actionLabel = actionField.querySelector("label");
+                if (actionLabel) {
+                    actionLabel.textContent = widgetActionLocked
+                        ? widgetOn && kind === "android"
+                            ? "Action (Tap action: Do nothing)"
+                            : "Action (fixed for widget)"
+                        : "Action";
+                }
+            }
+        }
+        const launchAppOn = effectiveAction === "launch-app";
+        if (viewField) viewField.hidden = !isViewAction(effectiveAction);
+        if (hrefField) hrefField.hidden = !isHrefAction(effectiveAction);
         /* Show target mode for Open link (and when Open view also exposes Link). */
         if (openLinkTargetField) {
-            openLinkTargetField.hidden =
-                widgetOn || !(action === "open-link" || action === "open-view" || isHrefAction(action));
+            openLinkTargetField.hidden = !(
+                effectiveAction === "open-link" ||
+                effectiveAction === "open-view" ||
+                isHrefAction(effectiveAction)
+            );
         }
         const toggleField = (node: HTMLElement | null, show: boolean): void => {
             if (!node) return;
@@ -436,7 +674,22 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
         toggleField(widgetKindField, widgetOn);
         toggleField(spanField, widgetOn);
         toggleField(clockFormatField, widgetOn && kind === "clock");
-        toggleField(searchUrlField, widgetOn && kind === "search");
+        toggleField(clockActionField, widgetOn && kind === "clock");
+        toggleField(androidWidgetClickActionField, widgetOn && kind === "android");
+        toggleField(searchEngineField, widgetOn && kind === "search");
+        toggleField(launchAppPackageField, launchAppOn);
+        toggleField(launchAppShortcutField, launchAppOn);
+        const shortcutSelected = launchAppOn && Boolean(String(launchShortcutSelect?.value || "").trim());
+        toggleField(launchAppComponentField, launchAppOn && !shortcutSelected);
+        if (launchAppOn) {
+            ensureLaunchAppsLoaded();
+            const pkg = String(launchPackageSelect?.value || packageValue || "").trim();
+            loadLaunchShortcuts(pkg, String(launchShortcutSelect?.value || shortcutValue || "").trim());
+        }
+        toggleField(
+            searchUrlField,
+            widgetOn && kind === "search" && String(searchEngineSelect?.value || "") === "custom"
+        );
         const display = normalizeIconDisplay(iconDisplaySelect?.value) || "glyph";
         /* WHY: Capacitor WebView sometimes keeps [hidden] stuck with .hidden=false — use attributes. */
         if (iconGlyphField) {
@@ -448,7 +701,7 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
             else iconUrlField.removeAttribute("hidden");
         }
         /* Prefill Open-link from view when switching to link action with empty href. */
-        if (action === "open-link" && hrefInput && !String(hrefInput.value || "").trim()) {
+        if (effectiveAction === "open-link" && hrefInput && !String(hrefInput.value || "").trim()) {
             const fromView = synthesizeViewHref(String(viewSelect?.value || viewValue || ""), currentOpenTarget());
             if (fromView) hrefInput.value = fromView;
         }
@@ -464,7 +717,6 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
     });
     openLinkTargetSelect?.addEventListener("change", syncFieldVisibility);
 
-    let closed = false;
     let unregisterBackNav: (() => void) | null = null;
 
     const closeModal = () => {
@@ -480,8 +732,23 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
         modal.remove();
     };
 
-    actionSelect?.addEventListener("change", syncFieldVisibility);
+    actionSelect?.addEventListener("change", () => {
+        if (!widgetLockedOriginal) {
+            const nextAction = String(actionSelect?.value || "");
+            if (isWidgetAction(nextAction)) widgetTile = true;
+            else if (widgetTile) widgetTile = false;
+        }
+        syncFieldVisibility();
+    });
     widgetKindSelect?.addEventListener("change", syncFieldVisibility);
+    androidWidgetClickActionSelect?.addEventListener("change", syncFieldVisibility);
+    searchEngineSelect?.addEventListener("change", syncFieldVisibility);
+    launchPackageSelect?.addEventListener("change", () => {
+        if (launchShortcutSelect) launchShortcutSelect.value = "";
+        syncDefaultComponentPlaceholder();
+        syncFieldVisibility();
+    });
+    launchShortcutSelect?.addEventListener("change", syncFieldVisibility);
     iconDisplaySelect?.addEventListener("change", () => {
         if (normalizeIconDisplay(iconDisplaySelect.value) === "glyph") {
             const cur = normalizeItemIconBitmapScale(iconScaleSelect?.value);
@@ -527,10 +794,12 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
 
     form?.addEventListener("submit", (event) => {
         event.preventDefault();
+        const selectedAction = String(actionSelect?.value || "widget");
         onSave({
             label: String(labelInput?.value || "").trim() || "Item",
             icon: String(iconInput?.value || "").trim() || "sparkle",
-            action: String(actionSelect?.value || "open-view"),
+            action: widgetTile ? "widget" : selectedAction || "open-view",
+            widgetAction: widgetTile && selectedAction !== "widget" ? selectedAction : "",
             view: String(viewSelect?.value || "").trim(),
             href: String(hrefInput?.value || "").trim(),
             description: String(descriptionInput?.value || "").trim(),
@@ -538,10 +807,19 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
             iconDisplay: normalizeIconDisplay(iconDisplaySelect?.value) || "glyph",
             iconUrl: String(iconUrlInput?.value || "").trim(),
             iconScale: normalizeItemIconBitmapScale(iconScaleSelect?.value),
+            packageName: String(launchPackageSelect?.value ?? packageValue ?? "").trim(),
+            componentName: String(launchComponentInput?.value ?? componentValue ?? "").trim(),
+            shortcutId: String(launchShortcutSelect?.value ?? shortcutValue ?? "").trim(),
             widgetKind: String(widgetKindSelect?.value || "clock"),
             spanCols: Math.max(1, Math.min(8, Number(spanColsInput?.value) || 1)),
             spanRows: Math.max(1, Math.min(8, Number(spanRowsInput?.value) || 1)),
             clockFormat: String(clockFormatSelect?.value || "24h"),
+            clockAction: normalizeWidgetClockAction(clockActionSelect?.value),
+            androidWidgetClickAction: normalizeAndroidWidgetClickAction(androidWidgetClickActionSelect?.value),
+            searchEngine: normalizeWidgetSearchEngine(
+                searchEngineSelect?.value,
+                String(searchUrlInput?.value || "").trim() ? "custom" : DEFAULT_WIDGET_SEARCH_ENGINE
+            ),
             searchUrl: String(searchUrlInput?.value || "").trim(),
             openLinkTarget: (() => {
                 const v = String(openLinkTargetSelect?.value || defaultOpenLinkTargetForHref(hrefInput?.value)).toLowerCase();

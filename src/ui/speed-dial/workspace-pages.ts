@@ -413,6 +413,7 @@ export const switchWorkspacePage = (id: string): boolean => {
     requestAnimationFrame(() => {
         finishTurn();
         requestAnimationFrame(() => syncAndroidWidgetHosts());
+        setTimeout(() => syncAndroidWidgetHosts(), 220);
     });
     void ensureWorkspaceExplorerDir(next);
     emitPageChange(next.id);

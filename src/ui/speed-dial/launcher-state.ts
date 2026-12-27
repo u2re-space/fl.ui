@@ -48,7 +48,7 @@ import {
  * instance — no dual PathRouter registry.
  */
 import { resolveFsBackend, subscribeFsBackendRegister, toExplorerStoragePath } from "#fl-ui/explorer/path-router";
-import { defaultIconScaleForDisplay } from "./tile-icon.ts";
+import { defaultIconScaleForDisplay, isTileShapeValue } from "./tile-icon.ts";
 
 /*
  * WHY: fl.ui must stay standalone — it cannot import `core/routing/core/views`
@@ -83,7 +83,7 @@ export interface SpeedDialItemMeta {
     iconUrl?: string;
     /**
      * Per-tile launcher/pack bitmap zoom inside the plate.
-     * `auto` / omit → Workspace default; else `fit` | `fill` | `zoom` | `max`.
+     * `auto` / omit → Workspace default; else `compact` | `fit` | `fill` | `zoom` | `max` | `ultra` | `extreme`.
      */
     iconScale?: string;
     /** In-grid widget: `clock` | `search` | `android`. */
@@ -95,7 +95,15 @@ export interface SpeedDialItemMeta {
     spanRows?: number;
     /** Clock widget: `24h` | `12h`. */
     clockFormat?: string;
-    /** Search widget URL template; `%s` is the query. */
+    /** Clock widget click action: `calendar` (default) | `none`. */
+    clockAction?: string;
+    /** Native Android widget tap behavior: `native` (default) | `none` (pass through to tile). */
+    androidWidgetClickAction?: string;
+    /** Optional tile Action for a widget when native taps pass through (`androidWidgetClickAction: none`). */
+    widgetAction?: string;
+    /** Search widget engine: `google` | `duckduckgo` | `bing` | `yandex` | `brave` | `wikipedia` | `custom`. */
+    searchEngine?: string;
+    /** Search widget custom URL template (when `searchEngine` is `custom`); `%s` is the query. */
     searchUrl?: string;
     /**
      * Open destination:
@@ -2062,8 +2070,16 @@ export type GridShape =
     | "squircle"
     | "circle"
     | "rounded"
+    | "blob"
     | "hexagon"
     | "diamond"
+    | "star"
+    | "badge"
+    | "heart"
+    | "clover"
+    | "flower"
+    | "egg"
+    | "tear"
     | "wavy"
     | "shapeless";
 
@@ -2075,12 +2091,12 @@ export interface GridLayoutSettings {
     defaultAction?: string;
     /**
      * Launcher / pack bitmap scale inside the plate.
-     * `compact` 0.78 · `fit` 1.0 · `fill` 1.28 (adaptive default) · `zoom` 1.5 · `max` 1.75
+     * `compact` 0.78 · `fit` 1.0 · `fill` 1.28 (adaptive default) · `zoom` 1.5 · `max` 1.75 · `ultra` 2 · `extreme` 2.25
      */
     iconScale?: IconBitmapScale;
 }
 
-export type IconBitmapScale = "compact" | "fit" | "fill" | "zoom" | "max" | "ultra";
+export type IconBitmapScale = "compact" | "fit" | "fill" | "zoom" | "max" | "ultra" | "extreme";
 
 /** Per-tile: `auto` inherits Workspace default. */
 export type ItemIconBitmapScale = IconBitmapScale | "auto";
@@ -2091,7 +2107,8 @@ const ICON_SCALE_VALUES: Record<IconBitmapScale, string> = {
     fill: "1.28",
     zoom: "1.5",
     max: "1.75",
-    ultra: "2"
+    ultra: "2",
+    extreme: "2.25"
 };
 
 export const ICON_BITMAP_SCALE_OPTIONS: Array<{ value: ItemIconBitmapScale; label: string }> = [
@@ -2101,7 +2118,8 @@ export const ICON_BITMAP_SCALE_OPTIONS: Array<{ value: ItemIconBitmapScale; labe
     { value: "fill", label: "Fill (1.28 — adaptive)" },
     { value: "zoom", label: "Zoom (1.5)" },
     { value: "max", label: "Max (1.75)" },
-    { value: "ultra", label: "Ultra (2)" }
+    { value: "ultra", label: "Ultra (2)" },
+    { value: "extreme", label: "Extreme (2.25)" }
 ];
 
 export function normalizeIconBitmapScale(raw: unknown, fallback: IconBitmapScale = "fill"): IconBitmapScale {
@@ -2112,6 +2130,7 @@ export function normalizeIconBitmapScale(raw: unknown, fallback: IconBitmapScale
     if (v === "zoom" || v === "1.5") return "zoom";
     if (v === "max" || v === "large" || v === "1.75") return "max";
     if (v === "ultra" || v === "x-large" || v === "2") return "ultra";
+    if (v === "extreme" || v === "xx-large" || v === "2.25") return "extreme";
     return fallback;
 }
 
@@ -2186,20 +2205,10 @@ export function tileIconFetchSize(rawItemScale?: unknown, layoutCssPx = 96): num
 
 const GRID_LAYOUT_KEY = "cw::workspace::grid-layout";
 const WORKSPACE_GRID_EVENT = "cwsp:workspace-grid";
-const TILE_SHAPES = new Set<string>([
-    "square",
-    "squircle",
-    "circle",
-    "rounded",
-    "hexagon",
-    "diamond",
-    "wavy",
-    "shapeless"
-]);
 
 export const normalizeTileShape = (raw: unknown, fallback: GridShape = "squircle"): GridShape => {
     const v = String(raw || "").trim().toLowerCase();
-    return TILE_SHAPES.has(v) ? (v as GridShape) : fallback;
+    return isTileShapeValue(v) ? (v as GridShape) : fallback;
 };
 
 export const gridLayoutState = makeUIState(GRID_LAYOUT_KEY, () => observe({

@@ -22,21 +22,28 @@ export const TILE_SHAPE_OPTIONS: Array<{ value: string; label: string }> = [
     { value: "circle", label: "Circle" },
     { value: "squircle", label: "Squircle" },
     { value: "square", label: "Rounded square" },
+    { value: "rounded", label: "Rounded" },
+    { value: "blob", label: "Blob" },
+    { value: "hexagon", label: "Hexagon" },
+    { value: "diamond", label: "Diamond" },
+    { value: "star", label: "Star" },
+    { value: "badge", label: "Badge" },
+    { value: "heart", label: "Heart" },
+    { value: "clover", label: "Clover" },
+    { value: "flower", label: "Flower" },
+    { value: "egg", label: "Egg" },
+    { value: "tear", label: "Tear" },
     { value: "wavy", label: "Wavy" },
     { value: "shapeless", label: "Shapeless" }
 ];
+
+const TILE_SHAPE_VALUES = new Set(TILE_SHAPE_OPTIONS.map((option) => option.value));
 
 export const isTileShapeValue = (raw: unknown): boolean => {
     const v = String(raw || "")
         .trim()
         .toLowerCase();
-    return (
-        v === "circle" ||
-        v === "squircle" ||
-        v === "square" ||
-        v === "wavy" ||
-        v === "shapeless"
-    );
+    return TILE_SHAPE_VALUES.has(v);
 };
 
 export function isShapelessTileShape(raw: unknown): boolean {

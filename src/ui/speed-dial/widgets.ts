@@ -13,6 +13,7 @@ import {
     markSpeedDialUserEditBeforeHydrate,
     persistSpeedDialItems,
     persistSpeedDialMeta,
+    resolveSpeedDialIconUrl,
     setItemSpan,
     speedDialItems,
     type SpeedDialItem
@@ -50,6 +51,10 @@ export type AndroidWidgetBox = {
     w: number;
     h: number;
     dpr?: number;
+    /** Native overlay allowed above WebView; false parks the view GONE under DOM layers. */
+    visible?: boolean;
+    /** Native widget consumes touches; false passes tap/drag to the WebView tile. */
+    interactive?: boolean;
 };
 
 export type AndroidWidgetBridge = {
@@ -60,6 +65,7 @@ export type AndroidWidgetBridge = {
     widgetDetach?: (widgetId: number) => Promise<boolean>;
     widgetDelete?: (widgetId: number) => Promise<boolean>;
     widgetHideAll?: () => Promise<boolean>;
+    widgetSnapshot?: (widgetId: number, w: number, h: number, dpr?: number) => Promise<string>;
     widgetConfigure?: (widgetId: number) => Promise<boolean>;
 };
 
@@ -67,20 +73,171 @@ export type WidgetPickResult =
     | { kind: "clock" | "search" }
     | { kind: "android"; bound: AndroidWidgetBindResult };
 
-let androidBridge: AndroidWidgetBridge | null = null;
+export type AndroidWidgetClickAction = "native" | "none";
+
+export const ANDROID_WIDGET_CLICK_ACTION_OPTIONS: Array<{
+    value: AndroidWidgetClickAction;
+    label: string;
+}> = [
+    { value: "native", label: "Native widget (default)" },
+    { value: "none", label: "Do nothing (drag tile)" }
+];
+
+export const normalizeAndroidWidgetClickAction = (raw: unknown): AndroidWidgetClickAction => {
+    const v = String(raw || "")
+        .trim()
+        .toLowerCase();
+    if (v === "none" || v === "nothing" || v === "off" || v === "disabled") return "none";
+    return "native";
+};
+
+export const isAndroidWidgetInteractive = (item?: SpeedDialItem | null): boolean => {
+    if (!item?.id) return true;
+    return normalizeAndroidWidgetClickAction(getSpeedDialMeta(item.id)?.androidWidgetClickAction) === "native";
+};
+
+/** Secondary Action run by the DOM tile when native widget taps pass through. */
+export const getAndroidWidgetSecondaryAction = (item?: SpeedDialItem | null): string => {
+    if (!item?.id) return "";
+    const value = String(getSpeedDialMeta(item.id)?.widgetAction || "")
+        .trim()
+        .toLowerCase();
+    return value && value !== "widget" ? value : "";
+};
+
+export type WidgetClockAction = "calendar" | "none";
+
+export const WIDGET_CLOCK_ACTION_OPTIONS: Array<{ value: WidgetClockAction; label: string }> = [
+    { value: "calendar", label: "Open calendar" },
+    { value: "none", label: "Do nothing" }
+];
+
+export const normalizeWidgetClockAction = (raw: unknown): WidgetClockAction => {
+    const v = String(raw || "")
+        .trim()
+        .toLowerCase();
+    if (v === "none" || v === "nothing" || v === "off" || v === "disabled") return "none";
+    return "calendar";
+};
+
+export type WidgetSearchEngine =
+    | "google"
+    | "duckduckgo"
+    | "bing"
+    | "yandex"
+    | "brave"
+    | "wikipedia"
+    | "custom";
+
+export const DEFAULT_WIDGET_SEARCH_ENGINE: WidgetSearchEngine = "google";
+
+export const WIDGET_SEARCH_ENGINE_OPTIONS: Array<{ value: WidgetSearchEngine; label: string }> = [
+    { value: "google", label: "Google" },
+    { value: "duckduckgo", label: "DuckDuckGo" },
+    { value: "bing", label: "Bing" },
+    { value: "yandex", label: "Yandex" },
+    { value: "brave", label: "Brave Search" },
+    { value: "wikipedia", label: "Wikipedia" },
+    { value: "custom", label: "Custom URL…" }
+];
+
+const WIDGET_SEARCH_ENGINE_TEMPLATES: Record<Exclude<WidgetSearchEngine, "custom">, string> = {
+    google: "https://www.google.com/search?q=%s",
+    duckduckgo: "https://duckduckgo.com/?q=%s",
+    bing: "https://www.bing.com/search?q=%s",
+    yandex: "https://yandex.com/search/?text=%s",
+    brave: "https://search.brave.com/search?q=%s",
+    wikipedia: "https://en.wikipedia.org/w/index.php?search=%s"
+};
+
+export const normalizeWidgetSearchEngine = (
+    raw: unknown,
+    fallback: WidgetSearchEngine = DEFAULT_WIDGET_SEARCH_ENGINE
+): WidgetSearchEngine => {
+    const v = String(raw || "")
+        .trim()
+        .toLowerCase();
+    if (v === "google" || v === "g") return "google";
+    if (v === "duckduckgo" || v === "duck" || v === "ddg") return "duckduckgo";
+    if (v === "bing" || v === "msn") return "bing";
+    if (v === "yandex" || v === "ya") return "yandex";
+    if (v === "brave" || v === "brave-search") return "brave";
+    if (v === "wikipedia" || v === "wiki") return "wikipedia";
+    if (v === "custom" || v === "url" || v === "template") return "custom";
+    return fallback;
+};
+
+/** Resolve engine/custom URL → URL template. Empty legacy searchUrl keeps Google default. */
+export const resolveWidgetSearchTemplate = (engine?: unknown, customUrl?: unknown): string => {
+    const custom = String(customUrl || "").trim();
+    const rawEngine = String(engine || "")
+        .trim()
+        .toLowerCase();
+    if (!rawEngine) return custom || WIDGET_SEARCH_ENGINE_TEMPLATES.google;
+    const normalized = normalizeWidgetSearchEngine(rawEngine, custom ? "custom" : DEFAULT_WIDGET_SEARCH_ENGINE);
+    if (normalized === "custom") return custom || WIDGET_SEARCH_ENGINE_TEMPLATES.google;
+    return WIDGET_SEARCH_ENGINE_TEMPLATES[normalized];
+};
+
+const ANDROID_BRIDGE_SLOT = "__CWSP_SD_ANDROID_WIDGET_BRIDGE_V1__";
+
+const androidBridgeSlot = (): {
+    get: () => AndroidWidgetBridge | null;
+    set: (api: AndroidWidgetBridge | null) => void;
+} => {
+    const g = globalThis as Record<string, AndroidWidgetBridge | null | undefined>;
+    return {
+        get: () => g[ANDROID_BRIDGE_SLOT] ?? null,
+        set: (api) => {
+            g[ANDROID_BRIDGE_SLOT] = api;
+        }
+    };
+};
 
 export const setAndroidWidgetBridge = (api: AndroidWidgetBridge | null): void => {
-    androidBridge = api;
+    androidBridgeSlot().set(api);
 };
 
 export const hasAndroidWidgetBridge = (): boolean => {
-    if (androidBridge) return true;
+    if (androidBridgeSlot().get()) return true;
     try {
         const c = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
         return typeof c?.isNativePlatform === "function" && c.isNativePlatform();
     } catch {
         return false;
     }
+};
+
+/** Lazy fallback for Capacitor entries that did not call {@link setAndroidWidgetBridge}. */
+const resolveAndroidWidgetBridge = async (): Promise<AndroidWidgetBridge | null> => {
+    const slot = androidBridgeSlot();
+    const current = slot.get();
+    if (current) return current;
+    try {
+        /* @ts-ignore — host alias resolved by shell Vite/tsconfig, absent in fl.ui standalone. */
+        const mod = (await import("com/routing/native/launcher-bridge")) as Partial<AndroidWidgetBridge>;
+        if (
+            typeof mod.widgetList === "function" &&
+            typeof mod.widgetBind === "function" &&
+            typeof mod.widgetAttach === "function"
+        ) {
+            const bridge: AndroidWidgetBridge = {
+                widgetList: mod.widgetList,
+                widgetBind: mod.widgetBind,
+                widgetAttach: mod.widgetAttach,
+                widgetLayout: mod.widgetLayout,
+                widgetDetach: mod.widgetDetach,
+                widgetDelete: mod.widgetDelete,
+                widgetHideAll: mod.widgetHideAll,
+                widgetSnapshot: mod.widgetSnapshot
+            };
+            slot.set(bridge);
+            return bridge;
+        }
+    } catch {
+        /* not a Capacitor host / no launcher-bridge alias */
+    }
+    return null;
 };
 
 const VALID_WIDGET_KINDS = new Set<SpeedDialWidgetKind>(["clock", "search", "android"]);
@@ -174,15 +331,20 @@ export const formatWidgetClock = (
     return { time, date };
 };
 
-export const runWidgetSearch = (query: string, template?: string): void => {
+export const runWidgetSearch = (
+    query: string,
+    template?: string,
+    engine?: string
+): void => {
     const q = String(query || "").trim();
     if (!q) return;
-    const raw = String(template || "").trim();
-    const href = raw
-        ? raw.includes("%s")
-            ? raw.replace("%s", encodeURIComponent(q))
-            : `${raw}${raw.includes("?") ? "&" : "?"}q=${encodeURIComponent(q)}`
-        : `https://www.google.com/search?q=${encodeURIComponent(q)}`;
+    const raw =
+        engine != null && String(engine).trim()
+            ? resolveWidgetSearchTemplate(engine, template)
+            : String(template || "").trim() || WIDGET_SEARCH_ENGINE_TEMPLATES.google;
+    const href = raw.includes("%s")
+        ? raw.replace("%s", encodeURIComponent(q))
+        : `${raw}${raw.includes("?") ? "&" : "?"}q=${encodeURIComponent(q)}`;
     try {
         const cap = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
         if (typeof cap?.isNativePlatform === "function" && cap.isNativePlatform()) {
@@ -282,6 +444,12 @@ export const createClockWidgetNode = (item?: SpeedDialItem): HTMLElement => {
     const timer = window.setInterval(paint, 1_000);
     el.append(time, date);
     el.addEventListener("click", (ev) => {
+        const action = normalizeWidgetClockAction(getSpeedDialMeta(item?.id)?.clockAction);
+        if (action === "none") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            return;
+        }
         const opener = getSpeedDialViewOpener();
         if (typeof opener !== "function") return;
         ev.preventDefault();
@@ -306,12 +474,139 @@ export const createSearchWidgetNode = (item?: SpeedDialItem): HTMLElement => {
     el.addEventListener("submit", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        runWidgetSearch(input.value, String(getSpeedDialMeta(item?.id)?.searchUrl || ""));
+        const meta = getSpeedDialMeta(item?.id);
+        runWidgetSearch(
+            input.value,
+            String(meta?.searchUrl || ""),
+            String(meta?.searchEngine || "")
+        );
     });
     /* WHY: only the field eats the pointer — the tile must stay draggable. */
     input.addEventListener("pointerdown", (ev) => ev.stopPropagation());
     el.append(input);
     return el;
+};
+
+type AndroidPreviewCanvas = HTMLCanvasElement & {
+    __cwspPreviewSource?: CanvasImageSource | null;
+    __cwspPaintPreview?: (source?: CanvasImageSource | null) => void;
+};
+
+type AndroidSnapshotCacheEntry = { dataUrl: string; at: number };
+
+const androidSnapshotCache = (): Map<string, AndroidSnapshotCacheEntry> => {
+    const g = globalThis as Record<string, Map<string, AndroidSnapshotCacheEntry> | undefined>;
+    if (!(g.__CWSP_SD_ANDROID_SNAPSHOTS_V1__ instanceof Map)) {
+        g.__CWSP_SD_ANDROID_SNAPSHOTS_V1__ = new Map();
+    }
+    return g.__CWSP_SD_ANDROID_SNAPSHOTS_V1__;
+};
+
+const androidSnapshotPending = (): Set<string> => {
+    const g = globalThis as Record<string, Set<string> | undefined>;
+    if (!(g.__CWSP_SD_ANDROID_SNAPSHOTS_PENDING_V1__ instanceof Set)) {
+        g.__CWSP_SD_ANDROID_SNAPSHOTS_PENDING_V1__ = new Set();
+    }
+    return g.__CWSP_SD_ANDROID_SNAPSHOTS_PENDING_V1__;
+};
+
+const loadAndroidImage = (url: string): Promise<HTMLImageElement | null> =>
+    new Promise((resolve) => {
+        if (!url) {
+            resolve(null);
+            return;
+        }
+        const img = new Image();
+        img.decoding = "async";
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = url;
+    });
+
+/** Draw a preview/snapshot bitmap onto the fallback canvas with contain fit. */
+const paintAndroidPreviewCanvas = (
+    canvas: AndroidPreviewCanvas,
+    source: CanvasImageSource | null
+): void => {
+    const host = canvas.closest<HTMLElement>(".sd-widget--android") || canvas;
+    const rect = host.getBoundingClientRect();
+    const dpr = Math.min(3, Math.max(1, Number(globalThis.devicePixelRatio) || 1));
+    const cssW = Math.max(1, rect.width || host.clientWidth || 128);
+    const cssH = Math.max(1, rect.height || host.clientHeight || 128);
+    const w = Math.max(1, Math.min(1024, Math.round(cssW * dpr)));
+    const h = Math.max(1, Math.min(1024, Math.round(cssH * dpr)));
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, w, h);
+    if (!source) return;
+    let sw = 0;
+    let sh = 0;
+    if (source instanceof HTMLImageElement) {
+        sw = source.naturalWidth;
+        sh = source.naturalHeight;
+    } else if (typeof ImageBitmap !== "undefined" && source instanceof ImageBitmap) {
+        sw = source.width;
+        sh = source.height;
+    } else if (source instanceof HTMLCanvasElement) {
+        sw = source.width;
+        sh = source.height;
+    } else {
+        const sized = source as { width?: number; height?: number };
+        sw = Number(sized.width) || 0;
+        sh = Number(sized.height) || 0;
+    }
+    if (!(sw > 0 && sh > 0)) return;
+    const scale = Math.min(w / sw, h / sh);
+    const dw = sw * scale;
+    const dh = sh * scale;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(source, (w - dw) / 2, (h - dh) / 2, dw, dh);
+};
+
+const requestAndroidWidgetSnapshot = (
+    item: SpeedDialItem,
+    host: HTMLElement,
+    maxAgeMs = 3500
+): void => {
+    const id = String(item?.id || "").trim();
+    const widgetId = getAndroidWidgetId(item);
+    if (!id || !widgetId) return;
+    const canvas = host.querySelector<AndroidPreviewCanvas>(".sd-widget__preview--canvas");
+    if (!canvas) return;
+    const rect = host.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return;
+    const cache = androidSnapshotCache();
+    const cached = cache.get(id);
+    if (cached && Date.now() - cached.at < maxAgeMs) return;
+    const pending = androidSnapshotPending();
+    if (pending.has(id)) return;
+    const dpr = Math.min(3, Math.max(1, Number(globalThis.devicePixelRatio) || 1));
+    pending.add(id);
+    void resolveAndroidWidgetBridge()
+        .then(async (bridge) => {
+            if (!bridge?.widgetSnapshot) return;
+            const dataUrl = await bridge.widgetSnapshot(
+                widgetId,
+                Math.round(rect.width),
+                Math.round(rect.height),
+                dpr
+            );
+            if (!dataUrl) return;
+            cache.set(id, { dataUrl, at: Date.now() });
+            const img = await loadAndroidImage(dataUrl);
+            if (!img || !host.isConnected) return;
+            canvas.__cwspPreviewSource = img;
+            canvas.__cwspPaintPreview?.(img);
+        })
+        .catch((e) => {
+            console.warn("[widgets] snapshot failed", e);
+        })
+        .finally(() => {
+            pending.delete(id);
+        });
 };
 
 export const createAndroidWidgetNode = (item: SpeedDialItem): HTMLElement => {
@@ -320,14 +615,45 @@ export const createAndroidWidgetNode = (item: SpeedDialItem): HTMLElement => {
     el.className = "sd-widget sd-widget--android";
     el.setAttribute("data-widget", "android");
     el.setAttribute("data-android-widget", String(getAndroidWidgetId(item) || ""));
-    const preview = String(meta?.iconUrl || meta?.preview || "").trim();
-    if (preview) {
-        const img = document.createElement("img");
-        img.className = "sd-widget__preview";
-        img.alt = "";
-        img.src = preview;
-        el.append(img);
+
+    const canvas = document.createElement("canvas") as AndroidPreviewCanvas;
+    canvas.className = "sd-widget__preview sd-widget__preview--canvas";
+    canvas.setAttribute("role", "presentation");
+    canvas.width = 1;
+    canvas.height = 1;
+    const paint = (source?: CanvasImageSource | null): void => {
+        if (source !== undefined) canvas.__cwspPreviewSource = source;
+        paintAndroidPreviewCanvas(canvas, canvas.__cwspPreviewSource ?? null);
+    };
+    canvas.__cwspPaintPreview = paint;
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver === "function") {
+        resizeObserver = new ResizeObserver(() => paint());
+        resizeObserver.observe(el);
     }
+    const stop = (): void => {
+        resizeObserver?.disconnect();
+        resizeObserver = null;
+    };
+    (el as HTMLElement & { __cwspClockStop?: () => void }).__cwspClockStop = stop;
+
+    const preview = String(
+        resolveSpeedDialIconUrl(item.id, String(meta?.iconUrl || meta?.preview || "")) || ""
+    ).trim();
+    if (preview) {
+        void loadAndroidImage(preview).then((img) => {
+            if (img && el.isConnected) paint(img);
+            else if (img) paint(img);
+        });
+    }
+    const cached = androidSnapshotCache().get(String(item.id || "").trim());
+    if (cached?.dataUrl) {
+        void loadAndroidImage(cached.dataUrl).then((img) => {
+            if (img) paint(img);
+        });
+    }
+    el.append(canvas);
     return el;
 };
 
@@ -473,11 +799,17 @@ export const bindWidgetResize = (
 
 export const releaseAndroidWidget = (item: SpeedDialItem): void => {
     const id = getAndroidWidgetId(item);
-    if (!id || !androidBridge?.widgetDelete) return;
-    void androidBridge.widgetDelete(id);
+    const bridge = androidBridgeSlot().get();
+    if (!id || !bridge?.widgetDelete) return;
+    void bridge.widgetDelete(id);
 };
 
-const boxFromElement = (widgetId: number, el: HTMLElement): AndroidWidgetBox => {
+const boxFromElement = (
+    widgetId: number,
+    el: HTMLElement,
+    visible: boolean,
+    interactive: boolean
+): AndroidWidgetBox => {
     const rect = el.getBoundingClientRect();
     return {
         widgetId,
@@ -485,14 +817,234 @@ const boxFromElement = (widgetId: number, el: HTMLElement): AndroidWidgetBox => 
         y: rect.top,
         w: Math.max(8, rect.width),
         h: Math.max(8, rect.height),
-        dpr: Number(window.devicePixelRatio) || 1
+        dpr: Number(window.devicePixelRatio) || 1,
+        visible,
+        interactive
     };
 };
 
+type OccluderRect = { left: number; top: number; right: number; bottom: number };
+
+const WIDGET_OCCLUDER_SELECTOR = [
+    ".env-shell-app-menu:not([hidden])",
+    ".cw-context-menu",
+    "dialog[open]",
+    ".env-shell-chrome",
+    ".speed-dial-workspace-pager",
+    ".speed-dial-chrome-rail__toggle",
+    ".speed-dial-chrome-rail__panel",
+    ".speed-dial-core-rail__toggle",
+    ".speed-dial-core-rail__panel",
+    "ui-window",
+    ".wf-frame"
+].join(", ");
+
+const visibleRectOf = (el: HTMLElement): OccluderRect | null => {
+    if (!el.isConnected) return null;
+    if (el.hidden) return null;
+    if (el.hasAttribute("hidden") || el.hasAttribute("hidden-window")) return null;
+    if (el.hasAttribute("minimized") || el.hasAttribute("data-minimized")) return null;
+    const cs = getComputedStyle(el);
+    if (cs.display === "none" || cs.visibility === "hidden") return null;
+    if (Number.parseFloat(cs.opacity || "1") <= 0) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return null;
+    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+};
+
+const collectAndroidWidgetOccluders = (): OccluderRect[] => {
+    const rects: OccluderRect[] = [];
+    if (typeof document === "undefined") return rects;
+    document.querySelectorAll<HTMLElement>(WIDGET_OCCLUDER_SELECTOR).forEach((el) => {
+        if (el.matches(".env-shell-app-menu")) {
+            if (!el.hasAttribute("data-open") && el.hidden) return;
+        }
+        const rect = visibleRectOf(el);
+        if (rect) rects.push(rect);
+    });
+    document
+        .querySelectorAll<HTMLElement>("[data-env-shell-overlays] > *, .env-shell-overlays > *")
+        .forEach((el) => {
+            if (el.matches(".cw-context-menu-layer, .cw-context-menu")) return;
+            if (!el.hasAttribute("open")) return;
+            const rect = visibleRectOf(el);
+            if (rect) rects.push(rect);
+        });
+    return rects;
+};
+
+const isAndroidWidgetSurfaceVisible = (
+    node: HTMLElement,
+    occluders: OccluderRect[]
+): boolean => {
+    const home =
+        node.closest<HTMLElement>("#home, .speed-dial-root") ||
+        document.getElementById("home");
+    if (!home || !home.isConnected) return false;
+    const homeStyle = getComputedStyle(home);
+    if (
+        homeStyle.display === "none" ||
+        homeStyle.visibility === "hidden" ||
+        Number.parseFloat(homeStyle.opacity || "1") <= 0
+    ) {
+        return false;
+    }
+    const viewHost = home.closest<HTMLElement>(".env-shell-home-mount, .wf-mounted-view, .view-home");
+    if (viewHost) {
+        const viewStyle = getComputedStyle(viewHost);
+        if (
+            viewStyle.display === "none" ||
+            viewStyle.visibility === "hidden" ||
+            Number.parseFloat(viewStyle.opacity || "1") <= 0
+        ) {
+            return false;
+        }
+    }
+    const rect = node.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return false;
+    const interactionState = String(node.dataset.interactionState || "");
+    if (interactionState === "onGrab" || interactionState === "onMoving" || interactionState === "onRelax") {
+        return false;
+    }
+    if (
+        rect.right <= 0 ||
+        rect.bottom <= 0 ||
+        rect.left >= (window.innerWidth || document.documentElement.clientWidth || 0) ||
+        rect.top >= (window.innerHeight || document.documentElement.clientHeight || 0)
+    ) {
+        return false;
+    }
+    for (const o of occluders) {
+        if (
+            o.left < rect.right - 0.5 &&
+            o.right > rect.left + 0.5 &&
+            o.top < rect.bottom - 0.5 &&
+            o.bottom > rect.top + 0.5
+        ) {
+            return false;
+        }
+    }
+    return true;
+};
+
+const scheduleAndroidWidgetLayerSync = (): void => {
+    const g = globalThis as { __CWSP_SD_WIDGET_LAYER_SYNC_PENDING__?: boolean };
+    if (g.__CWSP_SD_WIDGET_LAYER_SYNC_PENDING__) return;
+    g.__CWSP_SD_WIDGET_LAYER_SYNC_PENDING__ = true;
+    const run = (): void => {
+        g.__CWSP_SD_WIDGET_LAYER_SYNC_PENDING__ = false;
+        syncAndroidWidgetHosts();
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
+    else setTimeout(run, 16);
+};
+
+const WIDGET_LAYER_BASE_SELECTOR = [
+    ".env-shell-app-menu",
+    ".cw-context-menu",
+    "dialog",
+    ".env-shell-chrome",
+    ".speed-dial-workspace-pager",
+    ".speed-dial-chrome-rail__toggle",
+    ".speed-dial-chrome-rail__panel",
+    ".speed-dial-core-rail__toggle",
+    ".speed-dial-core-rail__panel",
+    "ui-window",
+    ".wf-frame",
+    "[data-env-shell-overlays]",
+    ".env-shell-overlays"
+].join(", ");
+
+const mutationTouchesWidgetLayer = (record: MutationRecord): boolean => {
+    const target = record.target;
+    if (target instanceof Element) {
+        if (target.closest(WIDGET_LAYER_BASE_SELECTOR)) return true;
+    }
+    if (record.type === "childList") {
+        for (const node of [...record.addedNodes, ...record.removedNodes]) {
+            if (!(node instanceof Element)) continue;
+            if (node.matches(WIDGET_LAYER_BASE_SELECTOR)) return true;
+            if (node.querySelector?.(WIDGET_LAYER_BASE_SELECTOR)) return true;
+        }
+    }
+    return false;
+};
+
+const ensureAndroidWidgetLayerWatcher = (): void => {
+    const g = globalThis as { __CWSP_SD_WIDGET_LAYER_WATCHER_V1__?: boolean };
+    if (g.__CWSP_SD_WIDGET_LAYER_WATCHER_V1__) return;
+    g.__CWSP_SD_WIDGET_LAYER_WATCHER_V1__ = true;
+    try {
+        if (typeof MutationObserver === "function" && document.body) {
+            const observer = new MutationObserver((records) => {
+                if (!records.some(mutationTouchesWidgetLayer)) return;
+                scheduleAndroidWidgetLayerSync();
+            });
+            observer.observe(document.body, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ["hidden", "open", "data-open", "minimized", "data-minimized", "class"]
+            });
+        }
+    } catch {
+        /* ignore */
+    }
+    try {
+        for (const type of ["window-move", "window-resize", "window-focus", "transitionend"]) {
+            document.addEventListener(type, scheduleAndroidWidgetLayerSync, { capture: true, passive: true });
+        }
+        for (const type of ["resize", "scroll", "focus", "pageshow"]) {
+            window.addEventListener(type, scheduleAndroidWidgetLayerSync, { capture: true, passive: true });
+        }
+        /* Tile drag: hide the native overlay while the DOM tile moves, restore after settle. */
+        for (const type of ["m-dragstart", "m-dragsettled"]) {
+            document.addEventListener(type, scheduleAndroidWidgetLayerSync, { capture: true, passive: true });
+        }
+        /* Android long-press on a native widget opens the shell context menu (edit/remove). */
+        window.addEventListener("cwsp-widget-contextmenu", (ev) => {
+            const detail = (ev as CustomEvent<{ widgetId?: unknown }>).detail;
+            const id = String(detail?.widgetId || "").trim();
+            if (!id) return;
+            const inner = document.querySelector<HTMLElement>(
+                `.sd-widget--android[data-android-widget="${CSS.escape(id)}"]`
+            );
+            const host = inner?.closest<HTMLElement>(".sd-widget-host");
+            if (!host) return;
+            const r = host.getBoundingClientRect();
+            host.dispatchEvent(
+                new MouseEvent("contextmenu", {
+                    bubbles: true,
+                    cancelable: true,
+                    button: 2,
+                    clientX: r.left + r.width / 2,
+                    clientY: r.top + Math.min(r.height / 2, 120)
+                })
+            );
+        });
+        document.addEventListener(
+            "pointercancel",
+            (ev) => {
+                const target = ev.target;
+                if (target instanceof Element && target.closest('[data-widget="android"]')) {
+                    scheduleAndroidWidgetLayerSync();
+                }
+            },
+            { capture: true, passive: true }
+        );
+        document.addEventListener("visibilitychange", scheduleAndroidWidgetLayerSync, { passive: true });
+    } catch {
+        /* ignore */
+    }
+};
+
 export const syncAndroidWidgetHosts = (root?: HTMLElement | null): void => {
-    if (!androidBridge) return;
+    const bridge = androidBridgeSlot().get();
+    if (!bridge) return;
+    ensureAndroidWidgetLayerWatcher();
     const host = root || document.getElementById("home");
     if (!host) return;
+    const occluders = collectAndroidWidgetOccluders();
     host.querySelectorAll<HTMLElement>('[data-speed-dial-item][data-widget="android"][data-layer="icons"]').forEach(
         (node) => {
             if (node.closest(".speed-dial-grid--turn-ghost")) return;
@@ -500,8 +1052,35 @@ export const syncAndroidWidgetHosts = (root?: HTMLElement | null): void => {
             if (!item) return;
             const widgetId = getAndroidWidgetId(item);
             if (!widgetId) return;
-            const box = boxFromElement(widgetId, node);
-            void androidBridge!.widgetAttach(box);
+            const visible = isAndroidWidgetSurfaceVisible(node, occluders);
+            const interactive = isAndroidWidgetInteractive(item);
+            node.dataset.nativeInteractive = interactive ? "1" : "0";
+            const box = boxFromElement(widgetId, node, visible, interactive);
+            if (!visible) node.dataset.nativeVisible = "0";
+            else if (!node.dataset.nativeVisible || node.dataset.nativeVisible === "hidden") {
+                node.dataset.nativeVisible = "0";
+            }
+            const seq = String((Number(node.dataset.widgetAttachSeq) || 0) + 1);
+            node.dataset.widgetAttachSeq = seq;
+            void bridge.widgetAttach(box)
+                .then((ok) => {
+                    if (!node.isConnected || node.dataset.widgetAttachSeq !== seq) return;
+                    const nativeShown = Boolean(ok && visible);
+                    node.dataset.nativeVisible = nativeShown ? "1" : "0";
+                    if (!nativeShown) {
+                        requestAndroidWidgetSnapshot(item, node);
+                        globalThis.setTimeout(() => requestAndroidWidgetSnapshot(item, node, 0), 260);
+                    } else {
+                        /* Warm the canvas fallback with the live widget snapshot. */
+                        globalThis.setTimeout(() => requestAndroidWidgetSnapshot(item, node, 30000), 300);
+                    }
+                })
+                .catch(() => {
+                    if (!node.isConnected || node.dataset.widgetAttachSeq !== seq) return;
+                    node.dataset.nativeVisible = "0";
+                    requestAndroidWidgetSnapshot(item, node);
+                    globalThis.setTimeout(() => requestAndroidWidgetSnapshot(item, node, 0), 260);
+                });
         }
     );
     /*
@@ -511,7 +1090,26 @@ export const syncAndroidWidgetHosts = (root?: HTMLElement | null): void => {
 };
 
 export const hideAndroidWidgetHosts = (): void => {
-    void androidBridge?.widgetHideAll?.();
+    const host = document.getElementById("home");
+    host?.querySelectorAll<HTMLElement>('[data-speed-dial-item][data-widget="android"][data-layer="icons"]')
+        .forEach((node) => {
+            node.dataset.nativeVisible = "0";
+        });
+    void androidBridgeSlot().get()?.widgetHideAll?.();
+};
+
+/** Refresh canvas snapshots for fallback widgets (focus/resume or attach failure). */
+export const refreshAndroidWidgetSnapshots = (root?: HTMLElement | null): void => {
+    const host = root || document.getElementById("home");
+    if (!host) return;
+    host.querySelectorAll<HTMLElement>('[data-speed-dial-item][data-widget="android"][data-layer="icons"]').forEach(
+        (node) => {
+            if (node.closest(".speed-dial-grid--turn-ghost")) return;
+            if (node.dataset.nativeVisible === "1") return;
+            const item = (speedDialItems || []).find((it) => it?.id === node.dataset.id);
+            if (item) requestAndroidWidgetSnapshot(item, node);
+        }
+    );
 };
 
 const closeDialog = (dialog: HTMLDialogElement): void => {
@@ -524,63 +1122,101 @@ const closeDialog = (dialog: HTMLDialogElement): void => {
 };
 
 const showProviderPicker = async (): Promise<AndroidWidgetBindResult | null> => {
-    if (!androidBridge?.widgetList || !androidBridge.widgetBind) return null;
-    let providers: AndroidWidgetProvider[] = [];
-    try {
-        providers = await androidBridge.widgetList();
-    } catch (e) {
-        console.warn("[widgets] list failed", e);
-        return null;
-    }
-    if (!providers.length) return null;
+    const bridge = await resolveAndroidWidgetBridge();
+    if (!bridge?.widgetList || !bridge.widgetBind) return null;
 
     return new Promise((resolve) => {
         const dialog = document.createElement("dialog");
         dialog.className = "sd-widget-picker";
         const title = document.createElement("h3");
-        title.textContent = "Android widgets";
+        title.textContent = "Native widgets";
+        const status = document.createElement("p");
+        status.className = "sd-widget-picker__status";
+        status.textContent = "Loading widgets…";
         const list = document.createElement("div");
         list.className = "sd-widget-picker__list";
         const cancel = document.createElement("button");
         cancel.type = "button";
         cancel.className = "btn";
         cancel.textContent = "Cancel";
+        let settled = false;
         const finish = (value: AndroidWidgetBindResult | null): void => {
+            if (settled) return;
+            settled = true;
             closeDialog(dialog);
             resolve(value);
         };
         cancel.addEventListener("click", () => finish(null));
-        for (const provider of providers) {
-            const btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = "sd-widget-picker__item";
-            const size = `${provider.spanCols}×${provider.spanRows}`;
-            btn.innerHTML = provider.preview
-                ? `<img alt="" src="${provider.preview}" /><span>${provider.label} · ${size}</span>`
-                : `<span>${provider.label} · ${size}</span>`;
-            btn.addEventListener("click", async () => {
-                btn.disabled = true;
-                try {
-                    const bound = await androidBridge!.widgetBind(provider.provider);
-                    finish(bound);
-                } catch (e) {
-                    console.warn("[widgets] bind failed", e);
-                    finish(null);
-                }
-            });
-            list.append(btn);
-        }
-        dialog.append(title, list, cancel);
+        dialog.addEventListener("cancel", (ev) => {
+            ev.preventDefault();
+            finish(null);
+        });
+        dialog.append(title, status, list, cancel);
         document.body.append(dialog);
         try {
             dialog.showModal();
         } catch {
             finish(null);
+            return;
         }
+
+        void (async () => {
+            let providers: AndroidWidgetProvider[] = [];
+            try {
+                providers = await bridge.widgetList();
+            } catch (e) {
+                console.warn("[widgets] list failed", e);
+                if (!settled) status.textContent = "Could not load native widgets";
+                return;
+            }
+            if (settled) return;
+            if (!providers.length) {
+                status.textContent = "No native widgets available";
+                return;
+            }
+            status.hidden = true;
+            for (const provider of providers) {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "sd-widget-picker__item";
+                if (provider.preview) {
+                    const img = document.createElement("img");
+                    img.alt = "";
+                    img.src = provider.preview;
+                    btn.append(img);
+                }
+                const label = document.createElement("span");
+                label.textContent = `${provider.label} · ${provider.spanCols}×${provider.spanRows}`;
+                btn.append(label);
+                btn.addEventListener("click", async () => {
+                    btn.disabled = true;
+                    try {
+                        const bound = await bridge.widgetBind(provider.provider);
+                        if (!bound) {
+                            if (!settled) {
+                                btn.disabled = false;
+                                status.hidden = false;
+                                status.textContent = "Could not add this widget";
+                            }
+                            return;
+                        }
+                        finish(bound);
+                    } catch (e) {
+                        console.warn("[widgets] bind failed", e);
+                        if (!settled) {
+                            btn.disabled = false;
+                            status.hidden = false;
+                            status.textContent = "Could not add this widget";
+                        }
+                    }
+                });
+                list.append(btn);
+            }
+        })();
     });
 };
 
-/** Clock / Search on CRX + web; Android list on Capacitor. */
+/** Clock / Search on CRX + web; native widget provider list is the third option on Capacitor. */
 export const openWidgetPicker = async (): Promise<WidgetPickResult | null> =>
     new Promise((resolve) => {
         const dialog = document.createElement("dialog");
@@ -598,6 +1234,10 @@ export const openWidgetPicker = async (): Promise<WidgetPickResult | null> =>
             resolve(value);
         };
         cancel.addEventListener("click", () => finish(null));
+        dialog.addEventListener("cancel", (ev) => {
+            ev.preventDefault();
+            finish(null);
+        });
         const builtins: Array<{ kind: "clock" | "search"; label: string }> = [
             { kind: "clock", label: "Clock · 2×1" },
             { kind: "search", label: "Search · 2×1" }
@@ -610,12 +1250,13 @@ export const openWidgetPicker = async (): Promise<WidgetPickResult | null> =>
             btn.addEventListener("click", () => finish({ kind: entry.kind }));
             list.append(btn);
         }
-        if (hasAndroidWidgetBridge() && androidBridge?.widgetList) {
+        if (hasAndroidWidgetBridge()) {
             const btn = document.createElement("button");
             btn.type = "button";
             btn.className = "sd-widget-picker__item";
-            btn.textContent = "Android widgets…";
+            btn.textContent = "Native widgets…";
             btn.addEventListener("click", async () => {
+                btn.disabled = true;
                 closeDialog(dialog);
                 const bound = await showProviderPicker();
                 resolve(bound ? { kind: "android", bound } : null);

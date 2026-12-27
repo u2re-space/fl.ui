@@ -427,6 +427,17 @@
         pointer-events: none;
     }
 
+    .ui-ws-item[data-widget="android"]:not([data-native-interactive="0"]) {
+        pointer-events: none;
+    }
+
+    /* Non-interactive native widget: touches fall through to the DOM tile for drag/edit. */
+    .ui-ws-item[data-widget="android"][data-native-interactive="0"] {
+        pointer-events: auto;
+        cursor: grab;
+        touch-action: none;
+    }
+
     .sd-widget-chrome,
     .sd-widget-resize {
         pointer-events: auto;
@@ -535,12 +546,22 @@
 
     .sd-widget--android {
         pointer-events: none;
+        padding: 0;
+        margin: 0;
         opacity: 0.08;
+        transition: opacity 140ms ease;
     }
 
-    .sd-widget__preview {
+    .sd-widget-host[data-widget="android"][data-native-visible="0"] .sd-widget--android {
+        opacity: 1;
+    }
+
+    .sd-widget--android .sd-widget__preview {
+        display: block;
         inline-size: 100%;
         block-size: 100%;
+        max-inline-size: none;
+        max-block-size: none;
         object-fit: contain;
     }
 
@@ -2607,6 +2628,16 @@ html[data-theme="light"] .sd-icon-picker,
     border-radius: 0.85rem;
     background: Canvas;
     color: CanvasText;
+}
+
+.sd-widget-picker__status {
+    margin: 0.45rem 0 0;
+    font-size: 0.85rem;
+    opacity: 0.78;
+}
+
+.sd-widget-picker__status[hidden] {
+    display: none;
 }
 
 .sd-widget-picker__list {

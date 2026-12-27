@@ -91,6 +91,14 @@ export type LauncherBridgeSpeedDialApi = {
             iconCacheKey?: string;
         }>
     >;
+    launcherListShortcuts?: (packageName: string) => Promise<
+        Array<{
+            packageName: string;
+            shortcutId: string;
+            label: string;
+            enabled?: boolean;
+        }>
+    >;
     widgetList?: (query?: string) => Promise<
         Array<{
             provider: string;
@@ -110,11 +118,28 @@ export type LauncherBridgeSpeedDialApi = {
         widgetId: number;
         preview?: string;
     } | null>;
-    widgetAttach?: (box: { widgetId: number; x: number; y: number; w: number; h: number }) => Promise<boolean>;
-    widgetLayout?: (box: { widgetId: number; x: number; y: number; w: number; h: number }) => Promise<boolean>;
+    widgetAttach?: (box: {
+        widgetId: number;
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+        visible?: boolean;
+        interactive?: boolean;
+    }) => Promise<boolean>;
+    widgetLayout?: (box: {
+        widgetId: number;
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+        visible?: boolean;
+        interactive?: boolean;
+    }) => Promise<boolean>;
     widgetDetach?: (widgetId: number) => Promise<boolean>;
     widgetDelete?: (widgetId: number) => Promise<boolean>;
     widgetHideAll?: () => Promise<boolean>;
+    widgetSnapshot?: (widgetId: number, w: number, h: number, dpr?: number) => Promise<string>;
 };
 
 let registeredLauncherBridge: LauncherBridgeSpeedDialApi | null = null;

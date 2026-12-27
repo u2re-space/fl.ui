@@ -102,9 +102,15 @@ import {
     createWidgetNode,
     decorateWidgetHost,
     disposeWidgetNode,
+    getAndroidWidgetSecondaryAction,
     getSpeedDialWidgetKind,
     hideAndroidWidgetHosts,
+    isAndroidWidgetInteractive,
+    normalizeAndroidWidgetClickAction,
+    normalizeWidgetClockAction,
+    normalizeWidgetSearchEngine,
     openWidgetPicker,
+    refreshAndroidWidgetSnapshots,
     releaseAndroidWidget,
     rememberWidgetHost,
     reuseWidgetHost,
@@ -511,7 +517,7 @@ const scheduleAndroidWidgetHostSync = (root: HTMLElement): void => {
     root.dataset.widgetSyncFrame = "pending";
     const run = (): void => {
         delete root.dataset.widgetSyncFrame;
-        if (root.isConnected) syncAndroidWidgetHosts(root);
+        if (root.isConnected) syncWidgetsAfterGridChange(root);
     };
     if (typeof globalThis.requestAnimationFrame === "function") {
         globalThis.requestAnimationFrame(run);
@@ -735,6 +741,10 @@ const bindRootOrientation = (root: HTMLElement): void => {
         }
     });
     observer.observe(root, { attributes: true, attributeFilter: ["orient"] });
+    const widgetGridObserver = new MutationObserver(() => {
+        scheduleAndroidWidgetHostSync(root);
+    });
+    widgetGridObserver.observe(root, { childList: true, subtree: true });
     const screenOrientation = globalThis.screen?.orientation;
     const onScreenOrientationChange = (): void => {
         if (!root.hasAttribute("orient")) syncGridLayout(root);
@@ -750,8 +760,15 @@ const bindRootOrientation = (root: HTMLElement): void => {
     affected(gridLayoutState, () => syncGridLayout(root));
     syncGridLayout(root);
     afterYield(() => syncGridLayout(root));
+    const syncWidgetsLater = (): void => scheduleAndroidWidgetHostSync(root);
+    globalThis.setTimeout?.(syncWidgetsLater, 0);
+    globalThis.setTimeout?.(syncWidgetsLater, 180);
+    globalThis.setTimeout?.(syncWidgetsLater, 600);
     if (typeof globalThis.requestAnimationFrame === "function") {
-        globalThis.requestAnimationFrame(() => refreshRootCells(root));
+        globalThis.requestAnimationFrame(() => {
+            refreshRootCells(root);
+            syncWidgetsLater();
+        });
     }
 };
 
@@ -1086,7 +1103,17 @@ const runItemAction = (
     extras: { event?: Event; initiator?: HTMLElement; openLinkTarget?: string } = {},
     makeView?: any
 ) => {
-    const resolvedAction = resolveItemAction(item, actionId);
+    const widgetKind = getSpeedDialWidgetKind(item);
+    let resolvedAction = resolveItemAction(item, actionId);
+    if (widgetKind) {
+        if (actionId || resolvedAction !== "widget") return;
+        const secondary =
+            widgetKind === "android" && !isAndroidWidgetInteractive(item)
+                ? getAndroidWidgetSecondaryAction(item)
+                : "";
+        if (!secondary) return;
+        resolvedAction = secondary;
+    }
     const openKey = `${item?.id || ""}::${resolvedAction}::${extras?.openLinkTarget || ""}`;
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
     // WHY: `ref=` can re-run attachItemNode and stack duplicate click listeners → double open.
@@ -1095,8 +1122,6 @@ const runItemAction = (
     }
     lastItemOpenKey = openKey;
     lastItemOpenAt = now;
-
-    if (resolvedAction === "widget" || getSpeedDialWidgetKind(item)) return;
 
     const action = getSpeedDialActionRegistry().get(resolvedAction);
     if (!action) { showError("Action is unavailable"); return; }
@@ -2378,6 +2403,7 @@ export function SpeedDial(makeView: any) {
             hideAndroidWidgetHosts();
             scheduleRootCellRefresh();
             requestAnimationFrame(() => syncWidgetsAfterGridChange());
+            window.setTimeout(() => syncWidgetsAfterGridChange(), 220);
         });
         if (typeof ResizeObserver === "function") {
             const ro = new ResizeObserver(() => syncAndroidWidgetHosts());
@@ -2386,9 +2412,24 @@ export function SpeedDial(makeView: any) {
                 if (home) ro.observe(home);
             });
         }
+        const resyncAndroidWidgets = (): void => {
+            if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+            syncWidgetsAfterGridChange();
+            refreshAndroidWidgetSnapshots();
+            window.setTimeout(() => {
+                syncWidgetsAfterGridChange();
+                refreshAndroidWidgetSnapshots();
+            }, 220);
+        };
         window.addEventListener("resize", () => syncAndroidWidgetHosts());
+        document.addEventListener("visibilitychange", resyncAndroidWidgets);
+        window.addEventListener("focus", resyncAndroidWidgets);
+        window.addEventListener("pageshow", resyncAndroidWidgets);
         document.addEventListener("env-app-menu-open", () => hideAndroidWidgetHosts());
-        document.addEventListener("env-app-menu-close", () => syncWidgetsAfterGridChange());
+        document.addEventListener("env-app-menu-close", () => {
+            syncWidgetsAfterGridChange();
+            window.setTimeout(() => syncWidgetsAfterGridChange(), 160);
+        });
     }
     const columnsRef = propRef(gridLayoutState, "columns", 4);
     const rowsRef = propRef(gridLayoutState, "rows", 8);
@@ -2526,7 +2567,11 @@ const openItemEditor = (item?: SpeedDialItem, opts?: {
     const draft = {
         label: String(getRefValue(workingItem.label, "New shortcut") ?? "New shortcut"),
         icon: String(getRefValue(workingItem.icon, "sparkle") ?? "sparkle"),
-        action: String(resolveItemAction(workingItem) || "open-view"),
+        action: getSpeedDialWidgetKind(workingItem)
+            ? String(workingMeta?.widgetAction || "widget")
+            : String(resolveItemAction(workingItem) || "open-view"),
+        widgetTile: Boolean(getSpeedDialWidgetKind(workingItem)),
+        widgetAction: String(workingMeta?.widgetAction || ""),
         href: String(workingMeta?.href || ""),
         view: String(workingMeta?.view || ""),
         description: String(workingMeta?.description || ""),
@@ -2544,10 +2589,18 @@ const openItemEditor = (item?: SpeedDialItem, opts?: {
         iconScale: String(workingMeta?.iconScale || "auto"),
         openLinkTarget: resolveItemOpenLinkTarget(workingMeta),
         packageName: String(workingMeta?.packageName || workingMeta?.iconCacheKey || ""),
+        componentName: String(workingMeta?.componentName || ""),
+        shortcutId: String(workingMeta?.shortcutId || ""),
         widgetKind: String(workingMeta?.widgetKind || getSpeedDialWidgetKind(workingItem) || "clock"),
         spanCols: getItemSpan(workingItem.id)[0],
         spanRows: getItemSpan(workingItem.id)[1],
         clockFormat: String(workingMeta?.clockFormat || "24h"),
+        clockAction: normalizeWidgetClockAction(workingMeta?.clockAction),
+        androidWidgetClickAction: normalizeAndroidWidgetClickAction(workingMeta?.androidWidgetClickAction),
+        searchEngine: normalizeWidgetSearchEngine(
+            workingMeta?.searchEngine,
+            String(workingMeta?.searchUrl || "").trim() ? "custom" : "google"
+        ),
         searchUrl: String(workingMeta?.searchUrl || "")
     };
 
@@ -2557,6 +2610,8 @@ const openItemEditor = (item?: SpeedDialItem, opts?: {
             label: draft.label,
             icon: draft.icon,
             action: draft.action,
+            widgetTile: draft.widgetTile,
+            widgetAction: draft.widgetAction,
             href: draft.href,
             view: draft.view,
             description: draft.description,
@@ -2566,10 +2621,15 @@ const openItemEditor = (item?: SpeedDialItem, opts?: {
             iconScale: draft.iconScale,
             openLinkTarget: draft.openLinkTarget || defaultOpenLinkTargetForHref(draft.href),
             packageName: draft.packageName,
+            componentName: draft.componentName,
+            shortcutId: draft.shortcutId,
             widgetKind: draft.widgetKind,
             spanCols: draft.spanCols,
             spanRows: draft.spanRows,
             clockFormat: draft.clockFormat,
+            clockAction: draft.clockAction,
+            androidWidgetClickAction: draft.androidWidgetClickAction,
+            searchEngine: draft.searchEngine,
             searchUrl: draft.searchUrl
         },
         actionOptions: getActionOptions(),
@@ -2641,13 +2701,73 @@ const openItemEditor = (item?: SpeedDialItem, opts?: {
                     Math.max(1, Math.min(8, Number(next.spanRows) || 1))
                 ]);
                 workingMeta.clockFormat = String(next.clockFormat || "24h").toLowerCase() === "12h" ? "12h" : "24h";
+                workingMeta.clockAction = normalizeWidgetClockAction(next.clockAction);
+                workingMeta.androidWidgetClickAction = normalizeAndroidWidgetClickAction(next.androidWidgetClickAction);
+                {
+                    const secondary = String(next.widgetAction || "").trim().toLowerCase();
+                    if (nextKind === "android" && secondary && secondary !== "widget") {
+                        workingMeta.widgetAction = secondary;
+                        if (secondary === "launch-app") {
+                            const pkg = String(next.packageName || "").trim();
+                            const component = String(next.componentName || "").trim();
+                            const shortcutId = String(next.shortcutId || "").trim();
+                            workingMeta.packageName = pkg;
+                            workingMeta.componentName = component;
+                            workingMeta.shortcutId = shortcutId;
+                            workingMeta.entityType = shortcutId ? "android-shortcut" : "android-app";
+                            if (pkg) workingMeta.iconCacheKey = pkg;
+                        } else {
+                            delete workingMeta.iconCacheKey;
+                            delete workingMeta.packageName;
+                            delete workingMeta.componentName;
+                            delete workingMeta.shortcutId;
+                            if (
+                                workingMeta.entityType === "android-shortcut" ||
+                                workingMeta.entityType === "android-app"
+                            ) {
+                                workingMeta.entityType = "";
+                            }
+                        }
+                    } else {
+                        delete workingMeta.widgetAction;
+                        if (nextKind === "android") delete workingMeta.iconCacheKey;
+                        delete workingMeta.packageName;
+                        delete workingMeta.componentName;
+                        delete workingMeta.shortcutId;
+                        if (
+                            workingMeta.entityType === "android-shortcut" ||
+                            workingMeta.entityType === "android-app"
+                        ) {
+                            workingMeta.entityType = "";
+                        }
+                    }
+                }
+                workingMeta.searchEngine = normalizeWidgetSearchEngine(
+                    next.searchEngine,
+                    String(next.searchUrl || "").trim() ? "custom" : "google"
+                );
                 workingMeta.searchUrl = String(next.searchUrl || "").trim();
                 workingMeta.action = "widget";
             } else {
                 disposeWidgetNode(workingItem.id);
                 delete workingMeta.widgetKind;
+                delete workingMeta.widgetAction;
                 workingMeta.spanCols = 1;
                 workingMeta.spanRows = 1;
+                if (workingItem.action === "launch-app") {
+                    const pkg = String(next.packageName || "").trim();
+                    const component = String(next.componentName || "").trim();
+                    const shortcutId = String(next.shortcutId || "").trim();
+                    workingMeta.packageName = pkg;
+                    workingMeta.componentName = component;
+                    workingMeta.shortcutId = shortcutId;
+                    workingMeta.entityType = shortcutId ? "android-shortcut" : "android-app";
+                    if (pkg) workingMeta.iconCacheKey = pkg;
+                } else if (workingItem.action !== "launch-shortcut") {
+                    delete workingMeta.componentName;
+                    delete workingMeta.shortcutId;
+                    if (workingMeta.entityType === "android-shortcut") workingMeta.entityType = "";
+                }
             }
             if (isNew) {
                 addSpeedDialItem(workingItem);
