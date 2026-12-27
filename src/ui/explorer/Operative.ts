@@ -38,10 +38,10 @@ import {
     nativeCopy,
     nativeMove,
     removeNativeStorage,
-    requestAllFilesAccess,
+    requestAllFilesAccessIfNeeded,
     writeNativeStorageFile
 } from "./storage-bridge";
-import { entryKey } from "./utils";
+import { entryKey, scheduleIdle } from "./utils";
 import { openBookmarkFieldsDialog } from "fl-ui/navigation/app-menu/app-actions";
 
 // OPFS helpers
@@ -257,7 +257,7 @@ export class FileOperative {
     #lastLoadedPath = "";
     #subscribed: any = null;
     #bookmarksInvalidationOff: (() => void) | null = null;
-    #loaderDebounceTimer: any = null;
+    #loaderDebounceTimer: (() => void) | null = null;
     #readonly = ref(false);
 
     //
@@ -364,7 +364,7 @@ export class FileOperative {
 
     private detachDirectoryObservers() {
         if (this.#loaderDebounceTimer) {
-            clearTimeout(this.#loaderDebounceTimer);
+            this.#loaderDebounceTimer();
             this.#loaderDebounceTimer = null;
         }
         if (typeof this.#subscribed === "function") {
@@ -1132,8 +1132,11 @@ export class FileOperative {
 
             //
             const debouncedLoader = () => {
-                if (this.#loaderDebounceTimer) { clearTimeout(this.#loaderDebounceTimer); }
-                this.#loaderDebounceTimer = setTimeout(() => loader(), 50);
+                if (this.#loaderDebounceTimer) { this.#loaderDebounceTimer(); }
+                this.#loaderDebounceTimer = scheduleIdle(() => {
+                    this.#loaderDebounceTimer = null;
+                    void loader();
+                }, 50);
             };
 
             //
@@ -1474,7 +1477,7 @@ export class FileOperative {
             this.#error.value = e?.message || String(e || "");
             const message = e?.message || String(e || "");
             if (message && /all-files-required/i.test(message)) {
-                void requestAllFilesAccess().catch(() => false);
+                void requestAllFilesAccessIfNeeded(message).catch(() => false);
             }
             if (message) {
                 this.dispatchEvent(new CustomEvent("context-action", {
@@ -1626,7 +1629,7 @@ export class FileOperative {
         }));
         const result = await createExplorerZipArchive(zipItems, destDir, name);
         if (!result.ok && /all-files-required/i.test(result.message)) {
-            await requestAllFilesAccess().catch(() => false);
+            await requestAllFilesAccessIfNeeded(result.message).catch(() => false);
         }
         this.dispatchEvent(new CustomEvent("context-action", {
             detail: { action: "create-zip", item: list[0], handled: true, message: result.message }
@@ -1746,7 +1749,7 @@ export class FileOperative {
                 console.warn(e);
                 const message = e?.message || String(e || "paste failed");
                 if (/all-files-required/i.test(message)) {
-                    await requestAllFilesAccess().catch(() => false);
+                    await requestAllFilesAccessIfNeeded(message).catch(() => false);
                 }
                 this.dispatchEvent(new CustomEvent("context-action", {
                     detail: { action: "paste", handled: true, message }

@@ -196,6 +196,30 @@ export const listNativeStorage = async (
     return Array.isArray(rows) ? rows : [];
 };
 
+/**
+ * WHY: "Open with" a folder often arrives without a trailing `/`. Probe the parent
+ * listing so Explorer navigates into the folder instead of trying to read it as a file.
+ */
+export const isNativeStorageDirectory = async (virtualPath: string): Promise<boolean> => {
+    const raw = String(virtualPath || "").trim();
+    if (!raw) return false;
+    if (raw.endsWith("/")) return true;
+    const parsed = parseNativeStoragePath(raw);
+    if (!parsed) return false;
+    const rel = String(parsed.rel || "/");
+    const slash = rel.lastIndexOf("/");
+    const name = slash >= 0 ? rel.slice(slash + 1) : rel;
+    if (!name) return false;
+    const parent = slash > 0 ? rel.slice(0, slash) : "/";
+    try {
+        const rows = await listNativeStorage(parsed.root, parent, parsed.mountId || "");
+        const row = rows.find((entry) => entry?.name === name);
+        return row?.kind === "directory";
+    } catch {
+        return false;
+    }
+};
+
 const dataUrlToFile = async (dataUrl: string, name: string, mime: string): Promise<File | null> => {
     const src = String(dataUrl || "").trim();
     if (!src) return null;
@@ -260,13 +284,9 @@ export const readNativeStorageFile = async (
     if (got.file) return got.file;
     /* WHY: Opening Settings mid-await pauses the WebView — Document path bar stayed on Loading. */
     if (opts?.requestAccess === false) return null;
-    if (parsed.root === "sdcard") {
-        const denied = /all-files-required|permission|EACCES|denied|timeout/i.test(got.error);
-        const status = await getAllFilesStatus();
-        if (denied || !status.allFilesAccess) {
-            await requestAllFilesAccess();
-            got = await readOnce();
-        }
+    if (parsed.root === "sdcard" && isAllFilesPermissionError(got.error)) {
+        const requested = await requestAllFilesAccessIfNeeded(got.error);
+        if (requested) got = await readOnce();
     }
     return got.file;
 };
@@ -362,13 +382,14 @@ export const loadCapacitorDocument = async (input: {
     const retryUri = payload.uri || String(echo.uri || echo.url || "").trim();
     const retryPath = payload.path || String(echo.virtualPath || echo.path || "").trim();
     const err = String(echo.error || "");
-    /* WHY: no-stash pending must not open the all-files Settings sheet on every launch. */
-    if ((retryUri || retryPath) && /unreadable|all-files|EACCES|permission|denied/i.test(err)) {
-        try {
-            await requestAllFilesAccess();
-        } catch {
-            /* user dismissed */
-        }
+    /*
+     * INVARIANT: only an actual all-files denial may open Settings, and only while
+     * the permission is still off. Generic "unreadable"/"is-directory"/"timeout"
+     * errors (folders, dead content:// grants) must never loop the user into Settings.
+     */
+    if ((retryUri || retryPath) && isAllFilesPermissionError(err)) {
+        const requested = await requestAllFilesAccessIfNeeded(err);
+        if (!requested) return null;
         if (input.pending) await capacitorInvoke("launcher:restash-share-file", {});
         echo = await capacitorInvoke("document:load", {
             pending: false,
@@ -456,9 +477,10 @@ export const writeNativeStorageFile = async (
     if (writeEchoOk(echo)) return true;
     if (opts?.requestAccess === false) return false;
     if (parsed.root === "sdcard") {
-        const denied = /all-files-required|permission|EACCES|denied/i.test(String(echo.error || ""));
-        if (denied) {
-            await requestAllFilesAccess();
+        const error = String(echo.error || "");
+        if (isAllFilesPermissionError(error)) {
+            const requested = await requestAllFilesAccessIfNeeded(error);
+            if (!requested) return false;
             const again = await capacitorInvoke("storage:write", payload);
             return writeEchoOk(again);
         }
@@ -750,10 +772,7 @@ export const openNativeStorageFile = async (
     });
     if (echo.opened === true || echo.sent === true || echo.ok === true) return true;
     const err = String(echo.error || "");
-    if (err === "all-files-required" || (parsed.root === "sdcard" && err === "not a file")) {
-        const status = await getAllFilesStatus();
-        if (!status.allFilesAccess) await requestAllFilesAccess();
-    }
+    if (isAllFilesPermissionError(err)) await requestAllFilesAccessIfNeeded(err);
     return false;
 };
 
@@ -788,8 +807,7 @@ export const installNativeStorageApk = async (
         return { ok: false, message: "APK install is only available in the Android app" };
     }
     if (/all-files-required/i.test(err)) {
-        const status = await getAllFilesStatus();
-        if (!status.allFilesAccess) await requestAllFilesAccess();
+        await requestAllFilesAccessIfNeeded(err);
         return { ok: false, message: "All-files access required — grant it and try again" };
     }
     return { ok: false, message: err || "Could not install APK" };
@@ -1060,6 +1078,43 @@ export const getAllFilesStatus = async (): Promise<AllFilesStatus> => {
         runtimeGranted: echo.runtimeGranted === true,
         note: echo.note ? String(echo.note) : undefined
     };
+};
+
+export const isAllFilesPermissionError = (error: string | null | undefined): boolean => {
+    const text = String(error || "");
+    if (!text || /timeout/i.test(text)) return false;
+    return /all-files-required|permission|EACCES|denied/i.test(text);
+};
+
+let lastAllFilesRequestAt = 0;
+let allFilesRequestInFlight: Promise<boolean> | null = null;
+const ALL_FILES_REQUEST_COOLDOWN_MS = 2000;
+
+/**
+ * Guarded auto-request used by error recovery paths.
+ * INVARIANT: never open Settings when access is already granted, on non-permission
+ * errors, or repeatedly from resume/visibility loops.
+ */
+export const requestAllFilesAccessIfNeeded = async (
+    error?: string | null
+): Promise<boolean> => {
+    if (error != null && !isAllFilesPermissionError(error)) return false;
+    if (allFilesRequestInFlight) return false;
+    const status = await getAllFilesStatus().catch(() => null);
+    if (!status || status.allFilesAccess) return false;
+    const now = Date.now();
+    if (now - lastAllFilesRequestAt < ALL_FILES_REQUEST_COOLDOWN_MS) return false;
+    lastAllFilesRequestAt = now;
+    allFilesRequestInFlight = (async () => {
+        try {
+            return await requestAllFilesAccess();
+        } catch {
+            return false;
+        } finally {
+            allFilesRequestInFlight = null;
+        }
+    })();
+    return allFilesRequestInFlight;
 };
 
 export const requestAllFilesAccess = async (): Promise<boolean> => {

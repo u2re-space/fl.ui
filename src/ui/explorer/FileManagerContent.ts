@@ -22,7 +22,7 @@ import { type FileEntryItem, FileOperative } from "./Operative.ts";
 import { createItemCtxMenu } from "./ContextMenu.ts";
 
 //
-import { entryKey, entryKind, iconFor, formatDate, formatSize } from "./utils.ts";
+import { entryKey, entryKind, iconFor, formatDate, formatSize, scheduleIdle } from "./utils.ts";
 import { EXPLORER_SORT_EVENT, peekExplorerSort, sortExplorerEntries } from "./entry-sort.ts";
 import { resolveEntryIcon } from "./fs-backend.ts";
 
@@ -43,6 +43,8 @@ export class FileManagerContent extends UIElement {
     public operativeInstanceRef = ref<FileOperative | null>(null);
     $rowsContainer: HTMLElement | null = null;
     $dropHandlersBound = false;
+    #rowsRenderCancel: (() => void) | null = null;
+    #rowsRenderGen = 0;
 
     //
     get entries() { return this.operativeInstance?.entries ?? []; }
@@ -53,6 +55,7 @@ export class FileManagerContent extends UIElement {
     //
     refreshList(): Promise<void> {
         // INVARIANT: the header belongs to `.fm-grid` and must survive a list refresh.
+        this.cancelRowsRender();
         this.findRowsContainer()?.replaceChildren();
         const operative = this.operativeInstance;
         if (!operative) {
@@ -259,13 +262,49 @@ export class FileManagerContent extends UIElement {
             : sortedEntries.filter((entry) => !String(entry.name || "").startsWith("."));
 
         rows.replaceChildren();
-        const fragment = document.createDocumentFragment();
-        safeEntries.forEach((item, index) => {
-            fragment.append(this.makeListElement(item, operative, index + 1));
-        });
-        rows.append(fragment);
-        this.kickRowPaint(rows);
-        this.syncSelectionBar();
+        this.cancelRowsRender();
+        const gen = this.#rowsRenderGen;
+        const ROW_BATCH = 16;
+        if (safeEntries.length <= ROW_BATCH) {
+            const fragment = document.createDocumentFragment();
+            safeEntries.forEach((item, index) => {
+                fragment.append(this.makeListElement(item, operative, index + 1));
+            });
+            rows.append(fragment);
+            this.kickRowPaint(rows);
+            this.syncSelectionBar();
+            return;
+        }
+        /* WHY: long directories (hundreds of rows with shadow-DOM icons) block the
+         * WebView if built in one task; append idle chunks so first paint stays fast. */
+        let index = 0;
+        const appendBatch = (): void => {
+            if (gen !== this.#rowsRenderGen) return;
+            if (!rows.isConnected) {
+                this.#rowsRenderCancel = null;
+                return;
+            }
+            const fragment = document.createDocumentFragment();
+            const end = Math.min(safeEntries.length, index + ROW_BATCH);
+            for (; index < end; index++) {
+                fragment.append(this.makeListElement(safeEntries[index], operative, index + 1));
+            }
+            rows.append(fragment);
+            if (index < safeEntries.length) {
+                this.#rowsRenderCancel = scheduleIdle(appendBatch, 16);
+                return;
+            }
+            this.#rowsRenderCancel = null;
+            this.kickRowPaint(rows);
+            this.syncSelectionBar();
+        };
+        appendBatch();
+    }
+
+    private cancelRowsRender(): void {
+        this.#rowsRenderGen += 1;
+        this.#rowsRenderCancel?.();
+        this.#rowsRenderCancel = null;
     }
 
     private syncSelectionBar(): void {

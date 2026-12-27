@@ -48,6 +48,7 @@ import {
  * instance — no dual PathRouter registry.
  */
 import { resolveFsBackend, subscribeFsBackendRegister, toExplorerStoragePath } from "#fl-ui/explorer/path-router";
+import { scheduleIdle } from "#fl-ui/explorer/utils";
 import { defaultIconScaleForDisplay, isTileShapeValue } from "./tile-icon.ts";
 
 /*
@@ -718,7 +719,7 @@ const LINK_STORE_BOOT = "__CWSP_LINK_STORE_BOOT_V1__";
 type LinkStoreBootSlot = {
     opfsIo: LinkStoreIo | null;
     opfsReady: Promise<void> | null;
-    opfsFlushTimer: ReturnType<typeof setTimeout> | null;
+    opfsFlushTimer: (() => void) | null;
     opfsHydrated: boolean;
     userEditedBeforeHydrate: boolean;
     /** WHY: bumped on every user edit so hydrate can abort even if dirty was already true. */
@@ -958,8 +959,8 @@ const scheduleOpfsFlush = (): void => {
      * Do not require `opfsIo` here — `flushLinkStoreToOpfs` awaits `opfsReady` then writes.
      * Skipping the schedule left pin only in LS while a later hydrate/reload used stale OPFS.
      */
-    if (boot.opfsFlushTimer) clearTimeout(boot.opfsFlushTimer);
-    boot.opfsFlushTimer = setTimeout(() => {
+    if (boot.opfsFlushTimer) boot.opfsFlushTimer();
+    boot.opfsFlushTimer = scheduleIdle(() => {
         boot.opfsFlushTimer = null;
         void flushLinkStoreToOpfs();
     }, 150);

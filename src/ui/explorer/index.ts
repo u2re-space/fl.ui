@@ -22,7 +22,7 @@ export {
     normalizeVirtualPath
 } from "./path-router";
 export type { FsBackend, FileEntryLike, EntryKind } from "./fs-backend";
-export { setExplorerStorageApi, isNativeStorageAvailable } from "./storage-bridge";
+export { setExplorerStorageApi, isNativeStorageAvailable, isNativeStorageDirectory } from "./storage-bridge";
 export type { ExplorerStorageApi, StorageEntry, AllFilesStatus, SafMount } from "./storage-bridge";
 export {
     createChromeDownloadsBackend,

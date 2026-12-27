@@ -369,3 +369,70 @@ export const getAlphaOrderFine = (name: string): number => {
     const second = (name?.charCodeAt?.(1) || 65) - 65;
     return first * 26 + second;
 };
+
+// ============================================================================
+// IDLE SCHEDULING (file manager / filesystem background work)
+// ============================================================================
+
+/**
+ * Schedule non-urgent filesystem/manager work during browser idle time.
+ * Races requestIdleCallback (when available) against a setTimeout deadline so
+ * whichever fires first runs the callback; `timeout` keeps it bounded.
+ * Returns a cancel function that cleans up both racers.
+ */
+export const scheduleIdle = (callback: () => void, timeout = 100): (() => void) => {
+    const g = globalThis as {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        cancelIdleCallback?: (id: number) => void;
+    };
+    let cancelled = false;
+    let idleId: number | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let releaseRace: (() => void) | null = null;
+
+    const cleanup = (): void => {
+        if (idleId !== null) {
+            try {
+                g.cancelIdleCallback?.(idleId);
+            } catch {
+                /* already ran */
+            }
+            idleId = null;
+        }
+        if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+        }
+    };
+
+    const run = (): void => {
+        if (cancelled) return;
+        cancelled = true;
+        cleanup();
+        callback();
+    };
+
+    const racers: Promise<void>[] = [];
+    if (typeof g.requestIdleCallback === "function") {
+        racers.push(
+            new Promise<void>((resolve) => {
+                idleId = g.requestIdleCallback!(() => resolve(), { timeout });
+            })
+        );
+    }
+    racers.push(
+        new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, Math.max(0, timeout));
+        })
+    );
+    // Cancellation also settles the race so no pending racer/promise is retained.
+    racers.push(new Promise<void>((resolve) => { releaseRace = resolve; }));
+    void Promise.race(racers).then(run);
+
+    return () => {
+        if (cancelled) return;
+        cancelled = true;
+        cleanup();
+        releaseRace?.();
+    };
+};
