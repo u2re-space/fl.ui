@@ -66,6 +66,8 @@ function syncEnvNativeTaskAttr(host: HTMLElement): void {
 
 export type MountUiWindowOptions = {
     onClose?: () => void;
+    /** Move this window into a separate browser window. */
+    onDetach?: () => void;
     /** Fired after minimize / maximize / restore / native so taskbar can refresh. */
     onChromeChange?: () => void;
     /**
@@ -492,6 +494,15 @@ export function mountUiWindow(
         }
     };
 
+    const onWinDetach = (): void => {
+        if (closing || disposed) return;
+        try {
+            options.onDetach?.();
+        } catch (error) {
+            console.error("[mount-ui-window] onDetach failed", error);
+        }
+    };
+
     /**
      * WHY: Dual-path chrome. Windows2 owns primary handlers; shell also stamps shadow
      * button properties and keeps a host bubble fallback so desk max/min/close cannot die
@@ -505,9 +516,13 @@ export function mountUiWindow(
         return true;
     };
 
-    const runShellChrome = (which: "minimize" | "maximize" | "close" | "exit-native"): void => {
+    const runShellChrome = (which: "detach" | "minimize" | "maximize" | "close" | "exit-native"): void => {
         if (closing || disposed) return;
         if (!consumeShellChrome()) return;
+        if (which === "detach") {
+            onWinDetach();
+            return;
+        }
         if (which === "close") {
             onWinClose(new Event("window-close", { cancelable: true }));
             return;
@@ -527,14 +542,21 @@ export function mountUiWindow(
 
     const hitTitleControl = (
         ev: Event
-    ): "minimize" | "maximize" | "close" | "exit-native" | null => {
+    ): "detach" | "minimize" | "maximize" | "close" | "exit-native" | null => {
         const path = typeof ev.composedPath === "function" ? ev.composedPath() : [];
         for (const n of path) {
             if (!(n instanceof Element)) continue;
             const action = n.getAttribute?.("data-ui-win-action");
-            if (action === "close" || action === "exit-native" || action === "maximize" || action === "minimize") {
+            if (
+                action === "detach" ||
+                action === "close" ||
+                action === "exit-native" ||
+                action === "maximize" ||
+                action === "minimize"
+            ) {
                 return action;
             }
+            if (n.matches?.(".title-detach")) return "detach";
             if (n.matches?.(".title-close")) return "close";
             if (n.matches?.(".title-exit-native")) return "exit-native";
             if (n.matches?.(".title-maximize")) return "maximize";
@@ -559,16 +581,18 @@ export function mountUiWindow(
     const stampShellButtonHandlers = (): void => {
         const root = win.shadowRoot;
         if (!root || closing || disposed) return;
-        const nodes = root.querySelectorAll<HTMLButtonElement>("[data-ui-win-action], .title-minimize, .title-maximize, .title-close, .title-exit-native");
+        const nodes = root.querySelectorAll<HTMLButtonElement>("[data-ui-win-action], .title-detach, .title-minimize, .title-maximize, .title-close, .title-exit-native");
         for (const btn of nodes) {
             let which = btn.getAttribute("data-ui-win-action") as
+                | "detach"
                 | "minimize"
                 | "maximize"
                 | "close"
                 | "exit-native"
                 | null;
             if (!which) {
-                if (btn.classList.contains("title-close")) which = "close";
+                if (btn.classList.contains("title-detach")) which = "detach";
+                else if (btn.classList.contains("title-close")) which = "close";
                 else if (btn.classList.contains("title-exit-native")) which = "exit-native";
                 else if (btn.classList.contains("title-maximize")) which = "maximize";
                 else if (btn.classList.contains("title-minimize")) which = "minimize";
@@ -612,6 +636,7 @@ export function mountUiWindow(
     win.addEventListener("window-restore", onWinRestore);
     win.addEventListener("window-native", onWinNative);
     win.addEventListener("window-exit-native", onWinExitNative);
+    win.addEventListener("window-detach", onWinDetach);
     win.addEventListener("window-close", onWinClose);
     win.addEventListener("click", onHostControlBubble);
     win.addEventListener("pointerup", onHostControlBubble);
@@ -633,6 +658,7 @@ export function mountUiWindow(
         win.removeEventListener("window-restore", onWinRestore);
         win.removeEventListener("window-native", onWinNative);
         win.removeEventListener("window-exit-native", onWinExitNative);
+        win.removeEventListener("window-detach", onWinDetach);
         win.removeEventListener("window-close", onWinClose);
         win.removeEventListener("click", onHostControlBubble);
         win.removeEventListener("pointerup", onHostControlBubble);

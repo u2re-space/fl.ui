@@ -188,6 +188,7 @@
     }
 }
 
+:host(ui-window[data-mobile-max]) .title-detach,
 :host(ui-window[data-mobile-max]) .title-minimize,
 :host(ui-window[data-mobile-max]) .title-maximize,
 :host(ui-window[data-mobile-max]) .title-close,
@@ -218,6 +219,7 @@
         --ui-win-titlebar-height: 2.5rem;
     }
 
+    :host(ui-window[data-mobile-max]) .title-detach,
     :host(ui-window[data-mobile-max]) .title-minimize,
     :host(ui-window[data-mobile-max]) .title-maximize,
     :host(ui-window[data-mobile-max]) .title-close,
@@ -386,6 +388,7 @@
 }
 
 /* WCO: OS owns min/max/close — hide custom duplicates. */
+:host(ui-window[data-native-wco]) .title-detach,
 :host(ui-window[data-native-wco]) .title-minimize,
 :host(ui-window[data-native-wco]) .title-maximize,
 :host(ui-window[data-native-wco]) .title-close,
@@ -394,6 +397,7 @@
 }
 
 /* Mobile / installed standalone: hide resize-like chrome; keep exit-native for env restore. */
+:host(ui-window[data-native-standalone]) .title-detach,
 :host(ui-window[data-native-standalone]) .title-minimize,
 :host(ui-window[data-native-standalone]) .title-maximize,
 :host(ui-window[data-native-standalone]) .title-close {

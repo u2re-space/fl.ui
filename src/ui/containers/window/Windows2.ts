@@ -36,7 +36,8 @@ export {
     type NativeChromeSubscribeOptions
 } from "./native-window-chrome";
 
-/** Phosphor names (duotone registry): minimize / maximize / restore / close. */
+/** Phosphor names (duotone registry): detach / minimize / maximize / restore / close. */
+const ICON_DETACH = "arrow-square-out";
 const ICON_MINIMIZE = "minus";
 const ICON_MAXIMIZE = "corners-out";
 const ICON_RESTORE = "corners-in";
@@ -97,6 +98,9 @@ export class Windows2 extends UIElement {
                     <slot name="actions"></slot>
                 </div>
                 <div class="title-handler-buttons" part="controls" data-no-drag>
+                    <button class="title-detach" type="button" aria-label="Detach window" title="Detach window" data-no-drag data-ui-win-action="detach">
+                        <ui-icon icon=${ICON_DETACH}></ui-icon>
+                    </button>
                     <button class="title-minimize" type="button" aria-label="Minimize" title="Minimize" data-no-drag data-ui-win-action="minimize">
                         <ui-icon icon=${ICON_MINIMIZE}></ui-icon>
                     </button>
@@ -492,6 +496,11 @@ export class Windows2 extends UIElement {
         if (this.isConnected) this.remove();
     }
 
+    /** Ask the host shell to move this managed window into a separate browser window. */
+    detachWindow(): void {
+        this.#emitChrome("window-detach");
+    }
+
     #wireFocus(): void {
         if (this.#focusUnbind) return;
         this.#focusUnbind = addEvent(
@@ -519,14 +528,21 @@ export class Windows2 extends UIElement {
     }
 
     /** Resolve control hit from composedPath / data-ui-win-action (ui-icon retargeting). */
-    #hitControl(ev: Event): "minimize" | "maximize" | "close" | "exit-native" | null {
+    #hitControl(ev: Event): "detach" | "minimize" | "maximize" | "close" | "exit-native" | null {
         const path = typeof ev.composedPath === "function" ? ev.composedPath() : [];
         for (const n of path) {
             if (!(n instanceof Element)) continue;
             const action = n.getAttribute?.("data-ui-win-action");
-            if (action === "close" || action === "exit-native" || action === "maximize" || action === "minimize") {
+            if (
+                action === "detach" ||
+                action === "close" ||
+                action === "exit-native" ||
+                action === "maximize" ||
+                action === "minimize"
+            ) {
                 return action;
             }
+            if (n.matches?.(".title-detach")) return "detach";
             if (n.matches?.(".title-close")) return "close";
             if (n.matches?.(".title-exit-native")) return "exit-native";
             if (n.matches?.(".title-maximize")) return "maximize";
@@ -535,13 +551,20 @@ export class Windows2 extends UIElement {
         const t = ev.target;
         if (t instanceof Element) {
             const el =
-                t.closest?.("[data-ui-win-action], .title-close, .title-exit-native, .title-maximize, .title-minimize") ??
+                t.closest?.("[data-ui-win-action], .title-detach, .title-close, .title-exit-native, .title-maximize, .title-minimize") ??
                 null;
             if (!el) return null;
             const action = el.getAttribute("data-ui-win-action");
-            if (action === "close" || action === "exit-native" || action === "maximize" || action === "minimize") {
+            if (
+                action === "detach" ||
+                action === "close" ||
+                action === "exit-native" ||
+                action === "maximize" ||
+                action === "minimize"
+            ) {
                 return action;
             }
+            if (el.classList.contains("title-detach")) return "detach";
             if (el.classList.contains("title-close")) return "close";
             if (el.classList.contains("title-exit-native")) return "exit-native";
             if (el.classList.contains("title-maximize")) return "maximize";
@@ -558,8 +581,9 @@ export class Windows2 extends UIElement {
         return true;
     }
 
-    #runChromeAction(which: "minimize" | "maximize" | "close" | "exit-native"): void {
-        if (which === "close") this.closeWindow();
+    #runChromeAction(which: "detach" | "minimize" | "maximize" | "close" | "exit-native"): void {
+        if (which === "detach") this.detachWindow();
+        else if (which === "close") this.closeWindow();
         else if (which === "exit-native") this.exitNativeMode();
         else if (which === "maximize") {
             // WHY: from native fallback, maximize toggles exit; floating desk-max via shell intent.
@@ -587,7 +611,8 @@ export class Windows2 extends UIElement {
     #bindControlButtonProps(): void {
         const root = this.shadowRoot;
         if (!root) return;
-        const specs: Array<["minimize" | "maximize" | "close" | "exit-native", string]> = [
+        const specs: Array<["detach" | "minimize" | "maximize" | "close" | "exit-native", string]> = [
+            ["detach", ".title-detach"],
             ["minimize", ".title-minimize"],
             ["maximize", ".title-maximize"],
             ["close", ".title-close"],
