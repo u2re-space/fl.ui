@@ -102,10 +102,9 @@ import {
     createWidgetNode,
     decorateWidgetHost,
     disposeWidgetNode,
-    getAndroidWidgetSecondaryAction,
     getSpeedDialWidgetKind,
+    getWidgetSecondaryAction,
     hideAndroidWidgetHosts,
-    isAndroidWidgetInteractive,
     normalizeAndroidWidgetClickAction,
     normalizeWidgetClockAction,
     normalizeWidgetSearchEngine,
@@ -1107,10 +1106,7 @@ const runItemAction = (
     let resolvedAction = resolveItemAction(item, actionId);
     if (widgetKind) {
         if (actionId || resolvedAction !== "widget") return;
-        const secondary =
-            widgetKind === "android" && !isAndroidWidgetInteractive(item)
-                ? getAndroidWidgetSecondaryAction(item)
-                : "";
+        const secondary = getWidgetSecondaryAction(item);
         if (!secondary) return;
         resolvedAction = secondary;
     }
@@ -2705,7 +2701,7 @@ const openItemEditor = (item?: SpeedDialItem, opts?: {
                 workingMeta.androidWidgetClickAction = normalizeAndroidWidgetClickAction(next.androidWidgetClickAction);
                 {
                     const secondary = String(next.widgetAction || "").trim().toLowerCase();
-                    if (nextKind === "android" && secondary && secondary !== "widget") {
+                    if (secondary && secondary !== "widget") {
                         workingMeta.widgetAction = secondary;
                         if (secondary === "launch-app") {
                             const pkg = String(next.packageName || "").trim();
@@ -2730,7 +2726,7 @@ const openItemEditor = (item?: SpeedDialItem, opts?: {
                         }
                     } else {
                         delete workingMeta.widgetAction;
-                        if (nextKind === "android") delete workingMeta.iconCacheKey;
+                        delete workingMeta.iconCacheKey;
                         delete workingMeta.packageName;
                         delete workingMeta.componentName;
                         delete workingMeta.shortcutId;

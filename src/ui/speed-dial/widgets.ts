@@ -105,6 +105,21 @@ export const getAndroidWidgetSecondaryAction = (item?: SpeedDialItem | null): st
     return value && value !== "widget" ? value : "";
 };
 
+/** Widget kinds whose own click handling is disabled ("Do nothing") can run a tile Action. */
+export const getWidgetSecondaryAction = (item?: SpeedDialItem | null): string => {
+    if (!item?.id) return "";
+    const kind = getSpeedDialWidgetKind(item);
+    if (!kind) return "";
+    if (kind === "android") {
+        return isAndroidWidgetInteractive(item) ? "" : getAndroidWidgetSecondaryAction(item);
+    }
+    if (kind === "clock") {
+        const clockAction = normalizeWidgetClockAction(getSpeedDialMeta(item.id)?.clockAction);
+        return clockAction === "none" ? getAndroidWidgetSecondaryAction(item) : "";
+    }
+    return "";
+};
+
 export type WidgetClockAction = "calendar" | "none";
 
 export const WIDGET_CLOCK_ACTION_OPTIONS: Array<{ value: WidgetClockAction; label: string }> = [
@@ -447,7 +462,7 @@ export const createClockWidgetNode = (item?: SpeedDialItem): HTMLElement => {
         const action = normalizeWidgetClockAction(getSpeedDialMeta(item?.id)?.clockAction);
         if (action === "none") {
             ev.preventDefault();
-            ev.stopPropagation();
+            /* Let the tile host run a configured secondary Action when clock click is disabled. */
             return;
         }
         const opener = getSpeedDialViewOpener();

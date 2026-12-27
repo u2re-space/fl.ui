@@ -631,26 +631,31 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
         const widgetOn = widgetTile;
         const kind = String(widgetKindSelect?.value || widgetKindVal || "clock");
         const tapAction = normalizeAndroidWidgetClickAction(androidWidgetClickActionSelect?.value);
-        const canAssignWidgetAction = widgetOn && kind === "android" && tapAction === "none";
+        const clockClick = normalizeWidgetClockAction(clockActionSelect?.value);
+        const canAssignWidgetAction =
+            widgetOn &&
+            ((kind === "android" && tapAction === "none") ||
+                (kind === "clock" && clockClick === "none"));
         const widgetActionLocked = widgetOn && !canAssignWidgetAction && widgetLockedOriginal;
         const effectiveAction = widgetActionLocked ? "widget" : action;
         if (actionSelect) {
             actionSelect.disabled = widgetActionLocked;
             if (actionField) {
-                actionField.setAttribute(
-                    "title",
-                    widgetActionLocked
-                        ? widgetOn && kind === "android"
-                            ? "Set Tap action to Do nothing to assign a tile action"
-                            : "Widget action is fixed for this widget"
-                        : ""
-                );
+                const lockHint =
+                    kind === "android"
+                        ? "Set Tap action to Do nothing to assign a tile action"
+                        : kind === "clock"
+                          ? "Set Clock click action to Do nothing to assign a tile action"
+                          : "Widget action is fixed for this widget";
+                actionField.setAttribute("title", widgetActionLocked ? lockHint : "");
                 const actionLabel = actionField.querySelector("label");
                 if (actionLabel) {
                     actionLabel.textContent = widgetActionLocked
-                        ? widgetOn && kind === "android"
+                        ? kind === "android"
                             ? "Action (Tap action: Do nothing)"
-                            : "Action (fixed for widget)"
+                            : kind === "clock"
+                              ? "Action (Clock click action: Do nothing)"
+                              : "Action (fixed for widget)"
                         : "Action";
                 }
             }
@@ -742,6 +747,7 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
     });
     widgetKindSelect?.addEventListener("change", syncFieldVisibility);
     androidWidgetClickActionSelect?.addEventListener("change", syncFieldVisibility);
+    clockActionSelect?.addEventListener("change", syncFieldVisibility);
     searchEngineSelect?.addEventListener("change", syncFieldVisibility);
     launchPackageSelect?.addEventListener("change", () => {
         if (launchShortcutSelect) launchShortcutSelect.value = "";
