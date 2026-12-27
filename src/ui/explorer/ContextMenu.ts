@@ -466,16 +466,26 @@ const clearTimersFromDepth = (depth: number): void => {
     }
 };
 
-const retireMenuElement = (menu: HTMLElement, layer: HTMLElement | null): void => {
-    if (!layer) {
-        menu.remove();
-        return;
-    }
+const retireMenuElement = (
+    menu: HTMLElement,
+    layer: HTMLElement | null,
+    placement?: PlacementHandle | null
+): void => {
     const cleanup = (): void => {
-        if (!layer.isConnected) return;
+        try {
+            placement?.dispose();
+        } catch {
+            /* ignore */
+        }
+        if (!layer?.isConnected) return;
         if (layer === menuLayer) return;
         if (layer.childElementCount === 0) layer.remove();
     };
+    if (!layer) {
+        menu.remove();
+        cleanup();
+        return;
+    }
     void exitElementViaLayer(menu, { onFinished: cleanup, onCancelled: cleanup });
 };
 
@@ -483,11 +493,11 @@ const closeSubmenusFromDepth = (depth: number): void => {
     clearTimersFromDepth(depth);
     for (const [key, submenu] of Array.from(submenuByDepth.entries())) {
         if (key >= depth) {
-            submenuPlacementByDepth.get(key)?.dispose();
+            const placement = submenuPlacementByDepth.get(key) ?? null;
             submenuPlacementByDepth.delete(key);
             submenuByDepth.delete(key);
             submenuAnchorByDepth.delete(key);
-            retireMenuElement(submenu, menuLayer);
+            retireMenuElement(submenu, menuLayer, placement);
         }
     }
 };
@@ -637,16 +647,15 @@ export const closeUnifiedContextMenu = (options?: { immediate?: boolean }): void
     clearTimersFromDepth(0);
     rootMenuOverlayUnregister?.();
     rootMenuOverlayUnregister = null;
-    rootMenuPlacement?.dispose();
+    const rootPlacement = rootMenuPlacement;
     rootMenuPlacement = null;
     const layer = menuLayer;
-    const menus: HTMLElement[] = [];
-    if (rootMenu) menus.push(rootMenu);
-    for (const submenu of submenuByDepth.values()) {
-        if (submenu && submenu !== rootMenu) menus.push(submenu);
-    }
-    for (const key of submenuPlacementByDepth.keys()) {
-        submenuPlacementByDepth.get(key)?.dispose();
+    const entries: Array<{ menu: HTMLElement; placement: PlacementHandle | null }> = [];
+    if (rootMenu) entries.push({ menu: rootMenu, placement: rootPlacement });
+    for (const [depth, submenu] of submenuByDepth.entries()) {
+        if (submenu && submenu !== rootMenu) {
+            entries.push({ menu: submenu, placement: submenuPlacementByDepth.get(depth) ?? null });
+        }
     }
     submenuPlacementByDepth.clear();
     submenuByDepth.clear();
@@ -656,17 +665,24 @@ export const closeUnifiedContextMenu = (options?: { immediate?: boolean }): void
     rootMenu = null;
     menuLayer = null;
     menuSession += 1;
-    if (!layer) return;
+    if (!layer) {
+        rootPlacement?.dispose();
+        for (const entry of entries) entry.placement?.dispose();
+        return;
+    }
     if (options?.immediate) {
-        for (const menu of menus) menu.remove();
+        rootPlacement?.dispose();
+        for (const entry of entries) entry.placement?.dispose();
+        for (const entry of entries) entry.menu.remove();
         layer.remove();
         return;
     }
-    if (!menus.length) {
+    if (!entries.length) {
+        rootPlacement?.dispose();
         layer.remove();
         return;
     }
-    for (const menu of menus) retireMenuElement(menu, layer);
+    for (const entry of entries) retireMenuElement(entry.menu, layer, entry.placement);
 };
 
 export const openUnifiedContextMenu = (request: ContextMenuOpenRequest): void => {
