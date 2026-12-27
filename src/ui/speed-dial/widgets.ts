@@ -920,7 +920,26 @@ const visibleRectOf = (el: HTMLElement): OccluderRect | null => {
     if (el.hasAttribute("minimized") || el.hasAttribute("data-minimized")) return null;
     const cs = getComputedStyle(el);
     if (cs.display === "none" || cs.visibility === "hidden") return null;
-    if (Number.parseFloat(cs.opacity || "1") <= 0) return null;
+    if (Number.parseFloat(cs.opacity || "1") <= 0) {
+        /*
+         * WHY: shared appear/exit motion starts at opacity 0. The layer watcher
+         * syncs on the first rAF (while the surface is still transparent) and
+         * WAAPI does not trigger a later DOM animationend mutation, so treating
+         * the animating element as invisible leaves native widgets above it.
+         */
+        let animating = false;
+        try {
+            animating =
+                typeof el.getAnimations === "function" &&
+                el.getAnimations().some((animation) => {
+                    const state = animation.playState;
+                    return state === "running" || state === "pending";
+                });
+        } catch {
+            animating = false;
+        }
+        if (!animating) return null;
+    }
     const r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return null;
     return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
