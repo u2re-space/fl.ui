@@ -5,15 +5,15 @@
  * TAG:ui-motion,style-anim,exit-layer
  * WHY: Shared disappear motion for windows, menus, flyouts, modals and dialogs.
  * INVARIANT: 140ms opacity ease matches native widget fallback fade; reduced motion removes instantly.
- * INVARIANT: disposable surfaces exit through Lure ExitLayer so reflow never moves the dying node.
+ * INVARIANT: fill-forwards animation is cancelled in the same task as hide/remove, so the
+ *            exiting surface never flashes back to opacity 1.
+ * INVARIANT: in-place fade avoids computed-style cloning (which froze main thread ~1s);
+ *            timeout guard prevents hangs even if an animation never settles.
  */
-import { appear, disappear, type AnimationOptions } from "@fest-lib/style-lib";
-import { runExitLayer } from "@fest-lib/lure";
-
 export const UI_EXIT_MS = 140;
 
 /** Match `.sd-widget--android` fallback fade (`opacity 140ms ease`). */
-export const UI_EXIT_MOTION: AnimationOptions = {
+export const UI_EXIT_MOTION = {
     properties: {
         opacity: [1, 0],
     },
@@ -23,6 +23,8 @@ export const UI_EXIT_MOTION: AnimationOptions = {
 
 const closing = new WeakSet<Element>();
 const exitTokens = new WeakMap<Element, number>();
+const exitAnimations = new WeakMap<Element, Animation>();
+const inertStates = new WeakMap<Element, boolean>();
 
 const bumpToken = (el: Element): number => {
     const next = (exitTokens.get(el) ?? 0) + 1;
@@ -51,13 +53,86 @@ const clearClosing = (el: Element): void => {
     el.removeAttribute("data-ui-closing");
 };
 
-const releaseInert = (el: Element): void => {
+const saveInert = (el: Element): void => {
+    if (inertStates.has(el)) return;
+    let inert = false;
     try {
-        if ("inert" in el) (el as HTMLElement).inert = false;
+        inert = Boolean((el as HTMLElement).inert);
+    } catch {
+        /* ignore */
+    }
+    inertStates.set(el, inert);
+};
+
+const releaseInert = (el: Element): void => {
+    if (!inertStates.has(el)) return;
+    const state = inertStates.get(el);
+    inertStates.delete(el);
+    try {
+        if ("inert" in el) (el as HTMLElement).inert = state ?? false;
     } catch {
         /* non-HTMLElement */
     }
-    el.removeAttribute("aria-hidden");
+};
+
+const lockInert = (el: Element): void => {
+    saveInert(el);
+    try {
+        if ("inert" in el) (el as HTMLElement).inert = true;
+    } catch {
+        /* ignore */
+    }
+    /*
+     * WHY: never stamp aria-hidden during fade — normalize sets
+     * `[aria-hidden="true"] { opacity:0; visibility:collapse }`, which would
+     * zero the starting opacity and make the disappear animation invisible.
+     */
+};
+
+const cancelAnimationFor = (el: Element): void => {
+    const animation = exitAnimations.get(el);
+    exitAnimations.delete(el);
+    if (!animation) return;
+    try {
+        animation.cancel();
+    } catch {
+        /* ignore */
+    }
+};
+
+const playFade = (el: HTMLElement): { animation: Animation | null; settled: Promise<void> } => {
+    if (prefersReducedMotion(el) || typeof el.animate !== "function") {
+        return { animation: null, settled: Promise.resolve() };
+    }
+    let from = 1;
+    try {
+        const computed = Number.parseFloat(getComputedStyle(el).opacity || "1");
+        if (Number.isFinite(computed)) from = Math.max(0, Math.min(1, computed));
+    } catch {
+        from = 1;
+    }
+    let animation: Animation | null = null;
+    try {
+        animation = el.animate(
+            [{ opacity: from }, { opacity: 0 }],
+            { duration: UI_EXIT_MS, easing: "ease", fill: "forwards" }
+        );
+        exitAnimations.set(el, animation);
+    } catch {
+        animation = null;
+    }
+    if (!animation) return { animation: null, settled: Promise.resolve() };
+    let timer = 0;
+    const watchdog = new Promise<void>((resolve) => {
+        timer = globalThis.setTimeout(resolve, UI_EXIT_MS + 240) as unknown as number;
+    });
+    const settled = Promise.race([
+        Promise.resolve(animation.finished).catch(() => undefined),
+        watchdog,
+    ]).then(() => {
+        globalThis.clearTimeout(timer);
+    });
+    return { animation, settled };
 };
 
 /** Cancel an in-flight in-place exit (persistent singleton reopened before fade ends). */
@@ -65,20 +140,17 @@ export const cancelElementExit = (el: Element): void => {
     if (!closing.has(el)) {
         releaseInert(el);
         el.removeAttribute("data-ui-closing");
+        cancelAnimationFor(el);
         return;
     }
     bumpToken(el);
     clearClosing(el);
+    cancelAnimationFor(el);
     releaseInert(el);
-    try {
-        void appear(el, null)?.catch?.(() => undefined);
-    } catch {
-        /* non-Element host */
-    }
 };
 
 export type ElementExitOptions = {
-    motion?: AnimationOptions | null;
+    motion?: unknown;
     onFinished?: () => void;
     onCancelled?: () => void;
 };
@@ -95,26 +167,24 @@ export const startElementExit = async (
     const token = bumpToken(el);
     markClosing(el);
     const current = (): boolean => exitTokens.get(el) === token;
-    try {
-        const ok = await disappear(el, options.motion === undefined ? UI_EXIT_MOTION : options.motion);
-        if (!current()) return false;
+    if (prefersReducedMotion(el)) {
         clearClosing(el);
-        if (ok) {
-            options.onFinished?.();
-        } else {
-            releaseInert(el);
-            options.onCancelled?.();
-        }
-        return Boolean(ok);
-    } catch (err) {
-        if (current()) {
-            clearClosing(el);
-            releaseInert(el);
-            options.onCancelled?.();
-        }
-        console.warn("[fl-ui/motion] exit failed", err);
-        return false;
+        options.onFinished?.();
+        return true;
     }
+    lockInert(el);
+    const { settled } = playFade(el as HTMLElement);
+    await settled;
+    if (!current()) return false;
+    /*
+     * Cancel fill-forwards before callback: callback hides/removes synchronously
+     * in this task, so reverting opacity cannot paint a flash frame.
+     */
+    cancelAnimationFor(el);
+    clearClosing(el);
+    if (prefersReducedMotion(el)) releaseInert(el);
+    options.onFinished?.();
+    return true;
 };
 
 /** Restore a persistent singleton before reopening it (cancels exit if still fading). */
@@ -125,18 +195,18 @@ export const restoreElementInteractive = (el: Element): void => {
     }
     releaseInert(el);
     el.removeAttribute("data-ui-closing");
+    cancelAnimationFor(el);
 };
 
 export type LayerExitOptions = {
-    motion?: AnimationOptions | null;
+    motion?: unknown;
     onFinished?: () => void;
     onCancelled?: () => void;
 };
 
 /**
- * Remove a disposable element through Lure ExitLayer so it fades above app chrome
- * in its last viewport rect without shifting layout. Native widgets sync treats
- * `[data-exit-ghost]` as a top-layer occluder.
+ * Fade a disposable element in place, then remove it. Absolute/fixed layers keep
+ * their geometry without re-parenting; no computed-style clone or layout jump.
  */
 export const exitElementViaLayer = async (
     el: HTMLElement,
@@ -151,31 +221,18 @@ export const exitElementViaLayer = async (
         options.onFinished?.();
         return true;
     }
-    if (closing.has(el)) return false;
-    const token = bumpToken(el);
-    markClosing(el);
-    const parent = el.parentNode;
-    const motion = options.motion === undefined ? UI_EXIT_MOTION : options.motion;
-    let result: "removed" | "kept" = "removed";
-    try {
-        result = await runExitLayer(el, parent, motion);
-    } catch (err) {
-        console.warn("[fl-ui/motion] exit layer failed", err);
-        try {
-            el.remove();
-        } catch {
-            /* already detached */
-        }
-    }
-    if (exitTokens.get(el) !== token) return false;
-    clearClosing(el);
-    releaseInert(el);
-    if (result === "removed") {
-        options.onFinished?.();
-        return true;
-    }
-    options.onCancelled?.();
-    return false;
+    const ok = await startElementExit(el, {
+        onFinished: () => {
+            try {
+                el.remove();
+            } catch {
+                /* already detached */
+            }
+            options.onFinished?.();
+        },
+        onCancelled: () => options.onCancelled?.(),
+    });
+    return ok;
 };
 
 /**
@@ -203,7 +260,7 @@ export const startDialogExit = async (
                 {
                     duration: UI_EXIT_MS,
                     easing: "ease",
-                    fill: "none",
+                    fill: "forwards",
                     pseudoElement: "::backdrop",
                 } as KeyframeAnimationOptions
             );
@@ -218,19 +275,21 @@ export const startDialogExit = async (
             /* ignore */
         }
     };
-    const ok = await startElementExit(dialog, {
-        ...options,
-        onFinished: () => {
-            cancelBackdrop();
-            options.onFinished?.();
-        },
-        onCancelled: () => {
-            cancelBackdrop();
-            options.onCancelled?.();
-        },
-    });
-    if (!ok) cancelBackdrop();
-    return ok;
+    const token = bumpToken(dialog);
+    markClosing(dialog);
+    lockInert(dialog);
+    const { settled } = playFade(dialog);
+    await settled;
+    if (exitTokens.get(dialog) !== token) {
+        cancelBackdrop();
+        return false;
+    }
+    cancelAnimationFor(dialog);
+    cancelBackdrop();
+    clearClosing(dialog);
+    if (prefersReducedMotion(dialog)) releaseInert(dialog);
+    options.onFinished?.();
+    return true;
 };
 
 /** Close/dispose a modal dialog with the shared disappear animation. */
