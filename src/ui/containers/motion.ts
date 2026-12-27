@@ -203,26 +203,56 @@ export const startDialogEnter = (dialog: HTMLDialogElement, options: ElementEnte
     return true;
 };
 
-const playFade = (el: HTMLElement): { animation: Animation | null; settled: Promise<void> } => {
+type VisualState = { opacity: number; scale: number };
+
+const readVisualState = (el: HTMLElement): VisualState => {
+    let opacity = 1;
+    let scale = 1;
+    try {
+        const cs = getComputedStyle(el);
+        const o = Number.parseFloat(cs.opacity || "1");
+        if (Number.isFinite(o)) opacity = Math.max(0, Math.min(1, o));
+        const s = cs.scale;
+        if (s && s !== "none") {
+            const parsed = Number.parseFloat(s);
+            if (Number.isFinite(parsed) && parsed > 0) scale = parsed;
+        }
+    } catch {
+        /* ignore */
+    }
+    return { opacity, scale };
+};
+
+const playFade = (
+    el: HTMLElement,
+    initial: VisualState = readVisualState(el)
+): { animation: Animation | null; settled: Promise<void> } => {
     if (prefersReducedMotion(el) || typeof el.animate !== "function") {
         return { animation: null, settled: Promise.resolve() };
     }
-    let from = 1;
-    try {
-        const computed = Number.parseFloat(getComputedStyle(el).opacity || "1");
-        if (Number.isFinite(computed)) from = Math.max(0, Math.min(1, computed));
-    } catch {
-        from = 1;
-    }
+    const from = initial.opacity;
+    const fromScale = initial.scale;
     let animation: Animation | null = null;
     try {
         animation = el.animate(
-            [{ opacity: from }, { opacity: 0 }],
+            [
+                { opacity: from, scale: String(fromScale) },
+                { opacity: 0, scale: "0.98" },
+            ],
             { duration: UI_EXIT_MS, easing: "ease", fill: "forwards" }
         );
         exitAnimations.set(el, animation);
     } catch {
-        animation = null;
+        try {
+            animation = el.animate([{ opacity: from }, { opacity: 0 }], {
+                duration: UI_EXIT_MS,
+                easing: "ease",
+                fill: "forwards",
+            });
+            exitAnimations.set(el, animation);
+        } catch {
+            animation = null;
+        }
     }
     if (!animation) return { animation: null, settled: Promise.resolve() };
     let timer = 0;
@@ -267,6 +297,7 @@ export const startElementExit = async (
     options: ElementExitOptions = {}
 ): Promise<boolean> => {
     if (closing.has(el)) return false;
+    const initial = readVisualState(el as HTMLElement);
     cancelEnterFor(el);
     const token = bumpToken(el);
     markClosing(el);
@@ -277,7 +308,7 @@ export const startElementExit = async (
         return true;
     }
     lockInert(el);
-    const { settled } = playFade(el as HTMLElement);
+    const { settled } = playFade(el as HTMLElement, initial);
     await settled;
     if (!current()) return false;
     /*
@@ -356,6 +387,7 @@ export const startDialogExit = async (
         return true;
     }
     if (isElementClosing(dialog)) return false;
+    const initial = readVisualState(dialog);
     cancelEnterFor(dialog);
     let backdropAnimation: Animation | null = null;
     if (dialog.open && typeof dialog.animate === "function") {
@@ -383,7 +415,7 @@ export const startDialogExit = async (
     const token = bumpToken(dialog);
     markClosing(dialog);
     lockInert(dialog);
-    const { settled } = playFade(dialog);
+    const { settled } = playFade(dialog, initial);
     await settled;
     if (exitTokens.get(dialog) !== token) {
         cancelBackdrop();
