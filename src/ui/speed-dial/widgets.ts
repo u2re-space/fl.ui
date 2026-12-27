@@ -753,6 +753,7 @@ export const bindWidgetResize = (
         const north = anchor.includes("n");
         const south = anchor.includes("s");
         let pointerId: number | null = null;
+        let releaseContextMenuGuard: (() => void) | null = null;
         let start: {
             x: number;
             y: number;
@@ -765,6 +766,24 @@ export const bindWidgetResize = (
             visCols: number;
             visRows: number;
         } | null = null;
+
+        const suppressResizeContextMenu = (ev: Event): void => {
+            ev.preventDefault();
+            ev.stopPropagation();
+        };
+        const guardResizeContextMenu = (): void => {
+            if (releaseContextMenuGuard) return;
+            window.addEventListener("contextmenu", suppressResizeContextMenu, true);
+            releaseContextMenuGuard = () => {
+                window.removeEventListener("contextmenu", suppressResizeContextMenu, true);
+                releaseContextMenuGuard = null;
+            };
+        };
+        const releaseResizeContextMenuGuard = (): void => {
+            releaseContextMenuGuard?.();
+        };
+        /* WHY: resize handles are drag surfaces; touch long-press must not open the tile menu. */
+        handle.addEventListener("contextmenu", suppressResizeContextMenu);
 
         handle.addEventListener("pointerdown", (ev) => {
             if (ev.button !== 0 || isTilesLocked()) return;
@@ -795,6 +814,7 @@ export const bindWidgetResize = (
                 visRows
             };
             host.dataset.resizing = "1";
+            guardResizeContextMenu();
         });
 
         handle.addEventListener("pointermove", (ev) => {
@@ -854,7 +874,12 @@ export const bindWidgetResize = (
             pointerId = null;
             start = null;
             delete host.dataset.resizing;
-            handle.releasePointerCapture?.(ev.pointerId);
+            releaseResizeContextMenuGuard();
+            try {
+                handle.releasePointerCapture?.(ev.pointerId);
+            } catch {
+                /* capture already lost */
+            }
             markSpeedDialUserEditBeforeHydrate();
             persistSpeedDialItems();
             persistSpeedDialMeta();
@@ -862,6 +887,7 @@ export const bindWidgetResize = (
         };
         handle.addEventListener("pointerup", endResize);
         handle.addEventListener("pointercancel", endResize);
+        handle.addEventListener("lostpointercapture", endResize);
     };
 
     handles.forEach(bindHandle);
