@@ -23,6 +23,7 @@ import {
     type BookmarkMenuEntry,
     type BookmarksMenuApi
 } from "./bookmarks-menu";
+import { closeDialogWithMotion } from "fl-ui/containers/motion";
 
 export type LauncherAppInfo = {
     packageName?: string;
@@ -71,13 +72,18 @@ const openEditorDialog = (inner: string): HTMLDialogElement => {
     const modal = document.createElement("dialog");
     modal.className = "speed-dial-editor env-shell-app-menu__chrome-editor";
     modal.innerHTML = inner;
+    let closed = false;
     const close = (): void => {
-        try {
-            if (modal.open) modal.close();
-        } catch {
-            /* ignore */
-        }
-        modal.remove();
+        if (closed) return;
+        closed = true;
+        closeDialogWithMotion(modal, () => {
+            try {
+                if (modal.open) modal.close();
+            } catch {
+                /* ignore */
+            }
+            modal.remove();
+        });
     };
     modal.addEventListener("cancel", (ev) => {
         ev.preventDefault();

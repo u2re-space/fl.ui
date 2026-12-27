@@ -17,6 +17,7 @@ import {
     normalizeItemIconBitmapScale
 } from "fl-ui/speed-dial/launcher-state";
 import { attachIconResourcePickButton } from "fl-ui/speed-dial/icon-resource-picker";
+import { closeDialogWithMotion } from "fl-ui/containers/motion";
 
 export type AppMenuTileChrome = {
     shape?: string;
@@ -230,13 +231,18 @@ export function openAppMenuTileChromeEditor(opts: {
     displaySelect?.addEventListener("change", sync);
     sync();
 
+    let closed = false;
     const close = (): void => {
-        try {
-            if (modal.open) modal.close();
-        } catch {
-            /* ignore */
-        }
-        modal.remove();
+        if (closed) return;
+        closed = true;
+        closeDialogWithMotion(modal, () => {
+            try {
+                if (modal.open) modal.close();
+            } catch {
+                /* ignore */
+            }
+            modal.remove();
+        });
     };
 
     form?.addEventListener("click", (ev) => {

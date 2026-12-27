@@ -18,6 +18,7 @@ import { afterYield } from "@fest-lib/core";
 import { booleanRef, effect } from "@fest-lib/object";
 import { Windows2 } from "@fest-lib/fl-ui";
 import type { WindowChromeModel } from "../frame/window-shell.js";
+import { exitElementViaLayer } from "fl-ui/containers/motion";
 
 void Windows2;
 
@@ -465,33 +466,30 @@ export function mountUiWindow(
     // WHY: onClose → disposeFrame re-enters this cleanup; guard so close/max never double-fires teardown.
     let closing = false;
     let disposed = false;
+    let teardown: () => void = () => {};
 
-    const onWinClose = (ev: Event): void => {
-        // WHY: preventDefault = "shell owns managed map"; Windows2 still removes the node.
-        ev.preventDefault();
-        if (closing || disposed) return;
-        closing = true;
+    const finalizeClose = (): void => {
+        if (disposed) return;
         try {
-            if (nativeMode.value) nativeMode.value = false;
-            visible.value = false;
             options.onClose?.();
         } catch (err) {
             console.error("[mount-ui-window] onClose failed", err);
         } finally {
-            // Guarantee DOM teardown even if onClose/disposeFrame threw or no-oped.
-            if (!disposed) {
-                disposed = true;
-                stopFx?.();
-                isMobileMq.removeEventListener("change", onMq);
-                surfaceRoot?.removeEventListener?.("env-chrome-surface", onChromeSurface);
-                try {
-                    if (win.isConnected) win.remove();
-                } catch {
-                    /* already detached */
-                }
-            }
-            syncEnvNativeTaskAttr(host);
+            teardown();
         }
+    };
+
+    const onWinClose = (ev: Event): void => {
+        // WHY: preventDefault = "shell owns managed map"; managed host plays exit motion, then tears down.
+        ev.preventDefault();
+        if (closing || disposed) return;
+        closing = true;
+        void exitElementViaLayer(win, {
+            onFinished: finalizeClose,
+            onCancelled: () => {
+                if (!disposed) closing = false;
+            },
+        });
     };
 
     const onWinDetach = (): void => {
@@ -641,7 +639,7 @@ export function mountUiWindow(
     win.addEventListener("click", onHostControlBubble);
     win.addEventListener("pointerup", onHostControlBubble);
 
-    return () => {
+    teardown = () => {
         if (disposed) return;
         disposed = true;
         closing = true;
@@ -670,4 +668,5 @@ export function mountUiWindow(
         }
         syncEnvNativeTaskAttr(host);
     };
+    return teardown;
 }

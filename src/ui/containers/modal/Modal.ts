@@ -3,6 +3,7 @@
  */
 import { registerTransientOverlay } from "@fest-lib/lure";
 import { createAnchoredWindowShell, type AnchoredWindowOptions } from "../window/Windows";
+import { closeDialogWithMotion } from "fl-ui/containers/motion";
 
 export type AnchoredModalOptions = AnchoredWindowOptions & {
     /** Called when backdrop is clicked (primary pointer only). */
@@ -143,16 +144,27 @@ export const openModal = ({
         if (closed) return;
         closed = true;
         cleanup();
-        element.remove();
-        onClose?.(reason);
-        restoreFocus();
+        const blockNativeCancel = (event: Event) => event.preventDefault();
+        nativeDialog?.addEventListener("cancel", blockNativeCancel);
+        const dispose = () => {
+            try {
+                if (nativeDialog?.open) nativeDialog.close();
+            } catch {
+                /* already closed */
+            }
+            element.remove();
+            onClose?.(reason);
+            restoreFocus();
+        };
+        if (nativeDialog && !nativeDialog.open) {
+            dispose();
+            return;
+        }
+        closeDialogWithMotion(element as HTMLDialogElement, dispose);
     };
     const close = (reason: ModalCloseReason = "programmatic") => {
         if (closed) return;
         closeReason = reason;
-        if (nativeDialog?.open) {
-            nativeDialog.close();
-        }
         finish(reason);
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -172,7 +184,11 @@ export const openModal = ({
         event.preventDefault();
         close("escape");
     };
-    const onNativeClose = () => finish(closeReason === "programmatic" ? "native" : closeReason);
+    const onNativeClose = () => {
+        if (closed) return;
+        closeReason = closeReason === "programmatic" ? "native" : closeReason;
+        finish(closeReason);
+    };
 
     element.addEventListener("pointerdown", onBackdropPointerDown);
     nativeDialog?.addEventListener("cancel", onNativeCancel);

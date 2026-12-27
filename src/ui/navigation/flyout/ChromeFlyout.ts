@@ -5,6 +5,7 @@
  * Reason for changes: Shared overlay host for Calendar + Quick Settings (Win11-like).
  */
 import { bindOutsideDismiss, registerTransientOverlay } from "@fest-lib/lure";
+import { restoreElementInteractive, startElementExit } from "fl-ui/containers/motion";
 
 
 /** Matches env-shell `$bp-desktop-min` / chrome `data-desktop`. */
@@ -151,18 +152,28 @@ export const closeChromeFlyout = (kind: ChromeFlyoutKind): void => {
     sessions.delete(kind);
     session?.disposeDismiss();
     session?.unregisterBack();
-    try {
-        const el = ctrl.el as HTMLElement & { close?: () => void };
-        /* Prefer CE close() so local open/hidden attrs stay consistent. */
-        if (typeof el.close === "function") el.close();
-        else {
-            el.removeAttribute("open");
-            el.hidden = true;
+    const el = ctrl.el;
+    const finalize = (): void => {
+        try {
+            const closable = el as HTMLElement & { close?: () => void };
+            /* Prefer CE close() so local open/hidden attrs stay consistent. */
+            if (typeof closable.close === "function") closable.close();
+            else {
+                el.removeAttribute("open");
+                el.hidden = true;
+            }
+            el.dispatchEvent(new CustomEvent("chrome-flyout-close", { bubbles: true }));
+        } catch {
+            /* ignore */
         }
-        el.dispatchEvent(new CustomEvent("chrome-flyout-close", { bubbles: true }));
-    } catch {
-        /* ignore */
+    };
+    if (!el.isConnected || el.hidden || !el.hasAttribute("open")) {
+        finalize();
+        return;
     }
+    /* WHY: logical closed state flips now; the node fades in place until finalize. */
+    el.removeAttribute("open");
+    void startElementExit(el, { onFinished: finalize });
 };
 
 export const closeAllChromeFlyouts = (): void => {
@@ -184,6 +195,8 @@ export const registerOpenFlyout = (ctrl: ChromeFlyoutController): void => {
         /* WHY: Always unregister from the map when panel closes. */
         close: () => closeChromeFlyout(ctrl.kind)
     });
+    /* WHY: reopen during fade cancels hide/inert so the panel is interactive at once. */
+    restoreElementInteractive(ctrl.el);
     ctrl.el.hidden = false;
     ctrl.el.removeAttribute("hidden");
     ctrl.el.setAttribute("open", "");

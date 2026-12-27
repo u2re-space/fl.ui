@@ -36,7 +36,7 @@ test("openModal supports native and fallback lifecycle contracts", async () => {
             const nativeOpen = nativeElement instanceof HTMLDialogElement && nativeElement.open;
             const nativeFocused = document.activeElement === nativeInput;
             const nativeClosed = closeHighestPriority()?.id ?? null;
-            await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+            await new Promise((resolve) => setTimeout(resolve, 260));
             const nativeRestored = document.activeElement === trigger;
 
             const fallbackInput = document.createElement("input");
@@ -50,7 +50,7 @@ test("openModal supports native and fallback lifecycle contracts", async () => {
             const fallbackOpen = fallbackElement.classList.contains("ui-modal-backdrop");
             const fallbackPosition = getComputedStyle(fallbackElement).position;
             document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-            await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+            await new Promise((resolve) => setTimeout(resolve, 260));
             const fallbackClosed = !fallbackElement.isConnected;
 
             const backdropModal = openModal({
@@ -59,7 +59,7 @@ test("openModal supports native and fallback lifecycle contracts", async () => {
             });
             const backdropElement = backdropModal.element;
             backdropElement.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-            await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+            await new Promise((resolve) => setTimeout(resolve, 260));
             const backdropClosed = !backdropElement.isConnected;
 
             trigger.remove();

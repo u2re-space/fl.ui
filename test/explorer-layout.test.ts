@@ -905,6 +905,7 @@ test("context menu mounts in the shell host and closes through overlay priority"
             const menu = document.querySelector(".cw-context-menu");
             const mountedInShell = menu?.parentElement?.parentElement === shellHost;
             const closed = closeHighestPriority()?.id ?? null;
+            await new Promise((resolve) => setTimeout(resolve, 260));
             const remainsOpen = Boolean(document.querySelector(".cw-context-menu"));
             shellHost.remove();
             return { mountedInShell, closed, remainsOpen };

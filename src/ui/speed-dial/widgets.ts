@@ -29,6 +29,7 @@ import {
 } from "./layout";
 import { isTilesLocked } from "./tiles-lock";
 import { getSpeedDialViewOpener } from "./view-opener";
+import { closeDialogWithMotion } from "fl-ui/containers/motion";
 
 export type SpeedDialWidgetKind = "clock" | "search" | "android";
 
@@ -898,6 +899,10 @@ const WIDGET_OCCLUDER_SELECTOR = [
     ".env-shell-app-menu:not([hidden])",
     ".cw-context-menu",
     "dialog[open]",
+    "[data-ui-closing]",
+    ".ui-modal-backdrop",
+    ".ui-anchored-modal-backdrop",
+    "[data-exit-ghost]",
     ".env-shell-chrome",
     ".speed-dial-workspace-pager",
     ".speed-dial-chrome-rail__toggle",
@@ -924,18 +929,52 @@ const visibleRectOf = (el: HTMLElement): OccluderRect | null => {
 const collectAndroidWidgetOccluders = (): OccluderRect[] => {
     const rects: OccluderRect[] = [];
     if (typeof document === "undefined") return rects;
+    const viewportRect = (): OccluderRect => ({
+        left: 0,
+        top: 0,
+        right: window.innerWidth || document.documentElement.clientWidth || 0,
+        bottom: window.innerHeight || document.documentElement.clientHeight || 0
+    });
     document.querySelectorAll<HTMLElement>(WIDGET_OCCLUDER_SELECTOR).forEach((el) => {
         if (el.matches(".env-shell-app-menu")) {
             if (!el.hasAttribute("data-open") && el.hidden) return;
         }
         const rect = visibleRectOf(el);
-        if (rect) rects.push(rect);
+        if (!rect) return;
+        /* WHY: a modal dialog backdrop spans the whole viewport; native views outside the
+         * dialog box still paint above it unless every widget is occluded. */
+        let modal = false;
+        try {
+            modal = el.matches(":modal");
+        } catch {
+            modal = false;
+        }
+        if (modal || el.matches(".ui-modal-backdrop, .ui-anchored-modal-backdrop")) {
+            rects.push(viewportRect());
+        } else {
+            rects.push(rect);
+        }
     });
+    /* WHY: top-layer popovers expose `:popover-open`, not an `open` attribute. */
+    try {
+        document.querySelectorAll<HTMLElement>(":popover-open").forEach((el) => {
+            const rect = visibleRectOf(el);
+            if (rect) rects.push(rect);
+        });
+    } catch {
+        /* engine without :popover-open */
+    }
     document
         .querySelectorAll<HTMLElement>("[data-env-shell-overlays] > *, .env-shell-overlays > *")
         .forEach((el) => {
             if (el.matches(".cw-context-menu-layer, .cw-context-menu")) return;
-            if (!el.hasAttribute("open")) return;
+            let popoverOpen = false;
+            try {
+                popoverOpen = el.matches(":popover-open");
+            } catch {
+                popoverOpen = false;
+            }
+            if (!el.hasAttribute("open") && !popoverOpen && !el.hasAttribute("data-ui-closing")) return;
             const rect = visibleRectOf(el);
             if (rect) rects.push(rect);
         });
@@ -1012,6 +1051,10 @@ const WIDGET_LAYER_BASE_SELECTOR = [
     ".env-shell-app-menu",
     ".cw-context-menu",
     "dialog",
+    ".ui-modal-backdrop",
+    ".ui-anchored-modal-backdrop",
+    "[data-lure-exit-layer]",
+    "[data-exit-ghost]",
     ".env-shell-chrome",
     ".speed-dial-workspace-pager",
     ".speed-dial-chrome-rail__toggle",
@@ -1053,14 +1096,14 @@ const ensureAndroidWidgetLayerWatcher = (): void => {
                 childList: true,
                 subtree: true,
                 attributes: true,
-                attributeFilter: ["hidden", "open", "data-open", "minimized", "data-minimized", "class"]
+                attributeFilter: ["hidden", "open", "data-open", "minimized", "data-minimized", "class", "data-ui-closing"]
             });
         }
     } catch {
         /* ignore */
     }
     try {
-        for (const type of ["window-move", "window-resize", "window-focus", "transitionend"]) {
+        for (const type of ["window-move", "window-resize", "window-focus", "transitionend", "animationend", "toggle", "close"]) {
             document.addEventListener(type, scheduleAndroidWidgetLayerSync, { capture: true, passive: true });
         }
         for (const type of ["resize", "scroll", "focus", "pageshow"]) {
@@ -1182,12 +1225,15 @@ export const refreshAndroidWidgetSnapshots = (root?: HTMLElement | null): void =
 };
 
 const closeDialog = (dialog: HTMLDialogElement): void => {
-    try {
-        dialog.close();
-    } catch {
-        /* ignore */
-    }
-    dialog.remove();
+    if (!dialog.isConnected) return;
+    closeDialogWithMotion(dialog, () => {
+        try {
+            if (dialog.open) dialog.close();
+        } catch {
+            /* ignore */
+        }
+        dialog.remove();
+    });
 };
 
 const showProviderPicker = async (): Promise<AndroidWidgetBindResult | null> => {

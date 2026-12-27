@@ -20,6 +20,7 @@ import {
     type BookmarkMenuEntry,
     type BookmarksMenuApi
 } from "../navigation/app-menu/bookmarks-menu";
+import { closeDialogWithMotion } from "fl-ui/containers/motion";
 
 export type IconResourcePick = {
     /** Durable resource URL (`android-icon:…`, chrome `_favicon`, S2, https…). */
@@ -759,12 +760,14 @@ export async function openIconResourcePicker(opts: PickerOpts): Promise<void> {
     const close = (): void => {
         if (closed) return;
         closed = true;
-        try {
-            if (dialog.open) dialog.close();
-        } catch {
-            /* ignore */
-        }
-        dialog.remove();
+        closeDialogWithMotion(dialog, () => {
+            try {
+                if (dialog.open) dialog.close();
+            } catch {
+                /* ignore */
+            }
+            dialog.remove();
+        });
     };
 
     const onPick = (pick: IconResourcePick): void => {

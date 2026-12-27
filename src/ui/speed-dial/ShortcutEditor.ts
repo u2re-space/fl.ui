@@ -5,6 +5,7 @@
  * Reason for changes: Widget span/kind/clock/search fields in the shortcut editor.
  */
 import { registerModal } from "@fest-lib/lure";
+import { closeDialogWithMotion } from "fl-ui/containers/motion";
 import {
     ICON_DISPLAY_OPTIONS,
     TILE_SHAPE_OPTIONS,
@@ -729,12 +730,14 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
         closed = true;
         unregisterBackNav?.();
         unregisterBackNav = null;
-        try {
-            if (modal.open) modal.close();
-        } catch {
-            // already closed
-        }
-        modal.remove();
+        closeDialogWithMotion(modal, () => {
+            try {
+                if (modal.open) modal.close();
+            } catch {
+                // already closed
+            }
+            modal.remove();
+        });
     };
 
     actionSelect?.addEventListener("change", () => {

@@ -18,6 +18,7 @@
  * wallpaper canvas does (orient 0/2 = portrait scene, 1/3 = landscape scene).
  */
 import { registerModal } from "@fest-lib/lure";
+import { closeDialogWithMotion } from "fl-ui/containers/motion";
 import {
     getAppWallpaperLayout,
     resolveAppWallpaperUrl,
@@ -419,17 +420,19 @@ export const openWallpaperComposer = (options: WallpaperComposerOptions): Promis
             closed = true;
             unregisterBackNav?.();
             unregisterBackNav = null;
-            try {
-                if (modal.open) modal.close();
-            } catch {
-                // already closed
-            }
-            modal.remove();
-            if (ownedUrl) {
-                try { URL.revokeObjectURL(ownedUrl); } catch { /* ignore */ }
-                ownedUrl = "";
-            }
-            resolve(applied);
+            closeDialogWithMotion(modal, () => {
+                try {
+                    if (modal.open) modal.close();
+                } catch {
+                    // already closed
+                }
+                modal.remove();
+                if (ownedUrl) {
+                    try { URL.revokeObjectURL(ownedUrl); } catch { /* ignore */ }
+                    ownedUrl = "";
+                }
+                resolve(applied);
+            });
         };
 
         modal.addEventListener("cancel", (event) => {

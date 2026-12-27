@@ -48,6 +48,7 @@ import {
     resolveIconResourceUrl
 } from "fl-ui/speed-dial/action-registry";
 import { openUnifiedContextMenu } from "fl-ui/explorer/ContextMenu";
+import { restoreElementInteractive, startElementExit } from "fl-ui/containers/motion";
 import {
     createTileUiIconElement,
     defaultIconScaleForDisplay,
@@ -1725,12 +1726,22 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
         root.toggleAttribute("data-open", open);
     };
 
+    const finalizeClose = (): void => {
+        root.hidden = true;
+        root.toggleAttribute("data-page", false);
+        root.toggleAttribute("data-open", false);
+        root.dispatchEvent(new CustomEvent("env-app-menu-close", { bubbles: true }));
+    };
+
     const close = (): void => {
         if (!open) return;
         open = false;
-        root.toggleAttribute("data-page", false);
-        syncVisibility();
-        root.dispatchEvent(new CustomEvent("env-app-menu-close", { bubbles: true }));
+        root.toggleAttribute("data-open", false);
+        if (root.hidden || !root.isConnected) {
+            finalizeClose();
+            return;
+        }
+        void startElementExit(root, { onFinished: finalizeClose });
     };
 
     root.addEventListener("env-app-menu-request-close", (ev) => {
@@ -1741,6 +1752,7 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
     const openMenu = (): void => {
         if (!isAppMenuEnabled()) return;
         syncAppMenuColorScheme();
+        restoreElementInteractive(root);
         open = true;
         syncVisibility();
         void refresh();

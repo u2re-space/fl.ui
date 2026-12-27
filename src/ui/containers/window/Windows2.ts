@@ -22,6 +22,7 @@ import {
     syncAmbientThemeColor,
     syncThemeColorFromNativeWindow
 } from "./native-theme-color";
+import { exitElementViaLayer } from "fl-ui/containers/motion";
 
 // @ts-ignore — Vite inline SCSS → adopted stylesheet
 import styles from "veela-lib/ui/components/window.scss?inline";
@@ -490,10 +491,11 @@ export class Windows2 extends UIElement {
     }
 
     closeWindow(): void {
-        // WHY: managed hosts preventDefault (= "I own map/task teardown") but must not leave
-        // an orphan node — CWSP-shell previously hid via `visible=false` and never removed.
-        this.#emitChrome("window-close", true);
-        if (this.isConnected) this.remove();
+        // WHY: managed hosts preventDefault (= "I own map/task teardown") and play the
+        // shared exit motion themselves; unmanaged windows fade through ExitLayer here.
+        const allowed = this.#emitChrome("window-close", true);
+        if (!allowed) return;
+        if (this.isConnected) void exitElementViaLayer(this as HTMLElement);
     }
 
     /** Ask the host shell to move this managed window into a separate browser window. */
