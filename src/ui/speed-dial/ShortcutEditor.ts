@@ -5,7 +5,7 @@
  * Reason for changes: Widget span/kind/clock/search fields in the shortcut editor.
  */
 import { registerModal } from "@fest-lib/lure";
-import { closeDialogWithMotion } from "fl-ui/containers/motion";
+import { closeDialogWithMotion, startDialogEnter } from "fl-ui/containers/motion";
 import {
     ICON_DISPLAY_OPTIONS,
     TILE_SHAPE_OPTIONS,
@@ -883,6 +883,7 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
         modal.style.setProperty("inset", "0", "important");
         modal.style.setProperty("z-index", "2147483646", "important");
     }
+    startDialogEnter(modal);
 
     requestAnimationFrame(() => {
         if (fields) fields.scrollTop = 0;

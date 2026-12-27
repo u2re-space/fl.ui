@@ -20,7 +20,7 @@ import {
     type BookmarkMenuEntry,
     type BookmarksMenuApi
 } from "../navigation/app-menu/bookmarks-menu";
-import { closeDialogWithMotion } from "fl-ui/containers/motion";
+import { closeDialogWithMotion, startDialogEnter } from "fl-ui/containers/motion";
 
 export type IconResourcePick = {
     /** Durable resource URL (`android-icon:…`, chrome `_favicon`, S2, https…). */
@@ -896,6 +896,7 @@ export async function openIconResourcePicker(opts: PickerOpts): Promise<void> {
     } catch {
         dialog.setAttribute("open", "");
     }
+    startDialogEnter(dialog);
 }
 
 /** Icon-only button that opens {@link openIconResourcePicker} and fills an input. */

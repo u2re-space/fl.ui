@@ -3,7 +3,7 @@
  */
 import { registerTransientOverlay } from "@fest-lib/lure";
 import { createAnchoredWindowShell, type AnchoredWindowOptions } from "../window/Windows";
-import { closeDialogWithMotion } from "fl-ui/containers/motion";
+import { closeDialogWithMotion, startDialogEnter, startElementEnter } from "fl-ui/containers/motion";
 
 export type AnchoredModalOptions = AnchoredWindowOptions & {
     /** Called when backdrop is clicked (primary pointer only). */
@@ -190,6 +190,8 @@ export const openModal = ({
         finish(closeReason);
     };
 
+    if (nativeDialog) startDialogEnter(nativeDialog);
+    else startElementEnter(element);
     element.addEventListener("pointerdown", onBackdropPointerDown);
     nativeDialog?.addEventListener("cancel", onNativeCancel);
     nativeDialog?.addEventListener("close", onNativeClose);

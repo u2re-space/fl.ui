@@ -29,7 +29,7 @@ import {
 } from "./layout";
 import { isTilesLocked } from "./tiles-lock";
 import { getSpeedDialViewOpener } from "./view-opener";
-import { closeDialogWithMotion } from "fl-ui/containers/motion";
+import { closeDialogWithMotion, startDialogEnter } from "fl-ui/containers/motion";
 
 export type SpeedDialWidgetKind = "clock" | "search" | "android";
 
@@ -1274,6 +1274,7 @@ const showProviderPicker = async (): Promise<AndroidWidgetBindResult | null> => 
             finish(null);
             return;
         }
+        startDialogEnter(dialog);
 
         void (async () => {
             let providers: AndroidWidgetProvider[] = [];
@@ -1385,6 +1386,7 @@ export const openWidgetPicker = async (): Promise<WidgetPickResult | null> =>
         } catch {
             finish(null);
         }
+        startDialogEnter(dialog);
     });
 
 export const openAndroidWidgetPicker = async (): Promise<AndroidWidgetBindResult | null> =>

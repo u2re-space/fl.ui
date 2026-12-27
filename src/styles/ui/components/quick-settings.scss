@@ -25,24 +25,11 @@
     color-scheme: dark only;
 }
 
-:host([open]) {
-    animation: qs-pop-in 140ms cubic-bezier(0.22, 0.8, 0.3, 1);
-}
 
 :host([hidden]) {
     display: none !important;
 }
 
-@keyframes qs-pop-in {
-    from {
-        opacity: 0;
-        transform: translateY(6px) scale(0.98);
-    }
-    to {
-        opacity: 1;
-        transform: translateY(0) scale(1);
-    }
-}
 
 @layer components {
     .qs-panel {

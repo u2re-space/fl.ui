@@ -5,7 +5,7 @@
  * Reason for changes: Shared overlay host for Calendar + Quick Settings (Win11-like).
  */
 import { bindOutsideDismiss, registerTransientOverlay } from "@fest-lib/lure";
-import { restoreElementInteractive, startElementExit } from "fl-ui/containers/motion";
+import { restoreElementInteractive, startElementEnter, startElementExit } from "fl-ui/containers/motion";
 
 
 /** Matches env-shell `$bp-desktop-min` / chrome `data-desktop`. */
@@ -200,6 +200,7 @@ export const registerOpenFlyout = (ctrl: ChromeFlyoutController): void => {
     ctrl.el.hidden = false;
     ctrl.el.removeAttribute("hidden");
     ctrl.el.setAttribute("open", "");
+    startElementEnter(ctrl.el);
     sessions.set(ctrl.kind, {
         disposeDismiss: bindOutsideDismiss({
             root: document,

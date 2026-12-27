@@ -17,7 +17,7 @@ import {
     normalizeItemIconBitmapScale
 } from "fl-ui/speed-dial/launcher-state";
 import { attachIconResourcePickButton } from "fl-ui/speed-dial/icon-resource-picker";
-import { closeDialogWithMotion } from "fl-ui/containers/motion";
+import { closeDialogWithMotion, startDialogEnter } from "fl-ui/containers/motion";
 
 export type AppMenuTileChrome = {
     shape?: string;
@@ -285,4 +285,5 @@ export function openAppMenuTileChromeEditor(opts: {
     } catch {
         modal.setAttribute("open", "");
     }
+    startDialogEnter(modal);
 }

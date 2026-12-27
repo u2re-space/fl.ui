@@ -11,6 +11,7 @@
  *            timeout guard prevents hangs even if an animation never settles.
  */
 export const UI_EXIT_MS = 140;
+export const UI_APPEAR_MS = 160;
 
 /** Match `.sd-widget--android` fallback fade (`opacity 140ms ease`). */
 export const UI_EXIT_MOTION = {
@@ -24,6 +25,7 @@ export const UI_EXIT_MOTION = {
 const closing = new WeakSet<Element>();
 const exitTokens = new WeakMap<Element, number>();
 const exitAnimations = new WeakMap<Element, Animation>();
+const enterAnimations = new WeakMap<Element, Animation[]>();
 const inertStates = new WeakMap<Element, boolean>();
 
 const bumpToken = (el: Element): number => {
@@ -100,6 +102,107 @@ const cancelAnimationFor = (el: Element): void => {
     }
 };
 
+const cancelEnterFor = (el: Element): void => {
+    const list = enterAnimations.get(el);
+    enterAnimations.delete(el);
+    if (!list?.length) return;
+    for (const animation of list) {
+        try {
+            animation.cancel();
+        } catch {
+            /* ignore */
+        }
+    }
+};
+
+const rememberEnter = (el: Element, animations: Animation[]): void => {
+    enterAnimations.set(el, animations);
+    const clear = (): void => {
+        if (enterAnimations.get(el) === animations) enterAnimations.delete(el);
+    };
+    void Promise.all(animations.map((a) => Promise.resolve(a.finished).catch(() => undefined))).then(clear, clear);
+};
+
+export type ElementEnterOptions = {
+    duration?: number;
+};
+
+/** Play the shared appear animation (opacity + subtle scale) for windows/menus/popups. */
+export const startElementEnter = (
+    el: Element,
+    options: ElementEnterOptions = {}
+): boolean => {
+    if (!(el instanceof HTMLElement) || !el.isConnected || prefersReducedMotion(el)) return false;
+    if (closing.has(el)) cancelElementExit(el);
+    cancelEnterFor(el);
+    if (el.hidden || el.hasAttribute("hidden") || el.hasAttribute("hidden-window")) return false;
+    if (typeof el.animate !== "function") return false;
+    const duration = Math.max(1, options.duration ?? UI_APPEAR_MS);
+    const easing = "cubic-bezier(0.22, 1, 0.36, 1)";
+    const animations: Animation[] = [];
+    try {
+        animations.push(
+            el.animate(
+                [
+                    { opacity: 0, scale: "0.97" },
+                    { opacity: 1, scale: "1" },
+                ],
+                { duration, easing, fill: "none" }
+            )
+        );
+    } catch {
+        try {
+            animations.push(el.animate([{ opacity: 0 }, { opacity: 1 }], { duration, easing, fill: "none" }));
+        } catch {
+            /* no WAAPI */
+        }
+    }
+    if (!animations.length) return false;
+    rememberEnter(el, animations);
+    return true;
+};
+
+/** Play the shared appear animation for a top-layer dialog and its backdrop. */
+export const startDialogEnter = (dialog: HTMLDialogElement, options: ElementEnterOptions = {}): boolean => {
+    if (!dialog.isConnected || prefersReducedMotion(dialog) || isElementClosing(dialog)) return false;
+    cancelEnterFor(dialog);
+    const duration = Math.max(1, options.duration ?? UI_APPEAR_MS);
+    const easing = "cubic-bezier(0.22, 1, 0.36, 1)";
+    const animations: Animation[] = [];
+    try {
+        animations.push(
+            dialog.animate(
+                [
+                    { opacity: 0, scale: "0.97" },
+                    { opacity: 1, scale: "1" },
+                ],
+                { duration, easing, fill: "none" }
+            )
+        );
+    } catch {
+        try {
+            animations.push(dialog.animate([{ opacity: 0 }, { opacity: 1 }], { duration, easing, fill: "none" }));
+        } catch {
+            /* no WAAPI */
+        }
+    }
+    if (dialog.open) {
+        try {
+            animations.push(
+                dialog.animate(
+                    [{ opacity: 0 }, { opacity: 1 }],
+                    { duration, easing, fill: "none", pseudoElement: "::backdrop" } as KeyframeAnimationOptions
+                )
+            );
+        } catch {
+            /* no pseudo animation */
+        }
+    }
+    if (!animations.length) return false;
+    rememberEnter(dialog, animations);
+    return true;
+};
+
 const playFade = (el: HTMLElement): { animation: Animation | null; settled: Promise<void> } => {
     if (prefersReducedMotion(el) || typeof el.animate !== "function") {
         return { animation: null, settled: Promise.resolve() };
@@ -164,6 +267,7 @@ export const startElementExit = async (
     options: ElementExitOptions = {}
 ): Promise<boolean> => {
     if (closing.has(el)) return false;
+    cancelEnterFor(el);
     const token = bumpToken(el);
     markClosing(el);
     const current = (): boolean => exitTokens.get(el) === token;
@@ -252,6 +356,7 @@ export const startDialogExit = async (
         return true;
     }
     if (isElementClosing(dialog)) return false;
+    cancelEnterFor(dialog);
     let backdropAnimation: Animation | null = null;
     if (dialog.open && typeof dialog.animate === "function") {
         try {

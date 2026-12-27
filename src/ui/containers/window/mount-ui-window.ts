@@ -18,7 +18,7 @@ import { afterYield } from "@fest-lib/core";
 import { booleanRef, effect } from "@fest-lib/object";
 import { Windows2 } from "@fest-lib/fl-ui";
 import type { WindowChromeModel } from "../frame/window-shell.js";
-import { exitElementViaLayer } from "fl-ui/containers/motion";
+import { exitElementViaLayer, startElementEnter } from "fl-ui/containers/motion";
 
 void Windows2;
 
@@ -298,6 +298,10 @@ export function mountUiWindow(
         ],
         { triggerImmediately: true }
     );
+
+    if (!win.hasAttribute("hidden-window") && !win.hasAttribute("minimized")) {
+        startElementEnter(win);
+    }
 
     isMobileMq.addEventListener("change", onMq);
 

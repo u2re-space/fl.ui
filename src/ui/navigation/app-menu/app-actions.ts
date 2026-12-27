@@ -23,7 +23,7 @@ import {
     type BookmarkMenuEntry,
     type BookmarksMenuApi
 } from "./bookmarks-menu";
-import { closeDialogWithMotion } from "fl-ui/containers/motion";
+import { closeDialogWithMotion, startDialogEnter } from "fl-ui/containers/motion";
 
 export type LauncherAppInfo = {
     packageName?: string;
@@ -96,6 +96,7 @@ const openEditorDialog = (inner: string): HTMLDialogElement => {
     } catch {
         modal.setAttribute("open", "");
     }
+    startDialogEnter(modal);
     return modal;
 };
 

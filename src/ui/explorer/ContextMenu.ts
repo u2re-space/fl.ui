@@ -14,7 +14,7 @@ import {
     type OverlayPlacementStrategy,
     type PlacementHandle,
 } from "@fest-lib/lure";
-import { exitElementViaLayer } from "fl-ui/containers/motion";
+import { exitElementViaLayer, startElementEnter } from "fl-ui/containers/motion";
 import type { FileEntryItem } from "./Operative";
 import { canReceiveIncomingPath, isBookmarksPath } from "./Operative";
 import { isImageLikeEntry, isTextLikeEntry } from "./share-copy";
@@ -535,6 +535,7 @@ const buildMenuElement = (
             fallbacks: SUBMENU_FALLBACKS,
             strategy: "js",
         }));
+        startElementEnter(submenu);
     };
 
     const scheduleOpenSubmenu = (item: ContextMenuEntry, anchorButton: HTMLButtonElement, nextDepth: number): void => {
@@ -698,6 +699,7 @@ export const openUnifiedContextMenu = (request: ContextMenuOpenRequest): void =>
         gap: 0,
         strategy: "js",
     });
+    startElementEnter(menu);
     rootMenuOverlayUnregister = registerTransientOverlay({
         id: `context-menu-${session}`,
         kind: "context-menu",

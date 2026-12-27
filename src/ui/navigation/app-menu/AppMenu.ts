@@ -48,7 +48,7 @@ import {
     resolveIconResourceUrl
 } from "fl-ui/speed-dial/action-registry";
 import { openUnifiedContextMenu } from "fl-ui/explorer/ContextMenu";
-import { restoreElementInteractive, startElementExit } from "fl-ui/containers/motion";
+import { restoreElementInteractive, startElementEnter, startElementExit } from "fl-ui/containers/motion";
 import {
     createTileUiIconElement,
     defaultIconScaleForDisplay,
@@ -1755,6 +1755,7 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
         restoreElementInteractive(root);
         open = true;
         syncVisibility();
+        startElementEnter(root);
         void refresh();
         root.dispatchEvent(new CustomEvent("env-app-menu-open", { bubbles: true }));
     };

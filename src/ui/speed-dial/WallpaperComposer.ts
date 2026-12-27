@@ -18,7 +18,7 @@
  * wallpaper canvas does (orient 0/2 = portrait scene, 1/3 = landscape scene).
  */
 import { registerModal } from "@fest-lib/lure";
-import { closeDialogWithMotion } from "fl-ui/containers/motion";
+import { closeDialogWithMotion, startDialogEnter } from "fl-ui/containers/motion";
 import {
     getAppWallpaperLayout,
     resolveAppWallpaperUrl,
@@ -498,5 +498,6 @@ export const openWallpaperComposer = (options: WallpaperComposerOptions): Promis
             modal.style.setProperty("inset", "0", "important");
             modal.style.setProperty("z-index", "2147483646", "important");
         }
+        startDialogEnter(modal);
     });
 };
