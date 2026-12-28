@@ -1322,64 +1322,13 @@ const installBuiltins = (): void => {
                 showError("Link is missing");
                 return;
             }
-            const clickSchemeAnchor = (
-                schemeUrl: string,
-                fallbackHref?: string,
-                fallbackDelayMs = 0
-            ): boolean => {
-                try {
-                    if (typeof document === "undefined" || !schemeUrl) return false;
-                    const a = document.createElement("a");
-                    a.href = schemeUrl;
-                    a.rel = "noopener";
-                    a.style.display = "none";
-                    document.body.append(a);
-                    let timer = 0;
-                    let done = false;
-                    const cleanup = (): void => {
-                        if (done) return;
-                        done = true;
-                        if (timer) clearTimeout(timer);
-                        try {
-                            a.remove();
-                        } catch {
-                            /* ignore */
-                        }
-                        document.removeEventListener("visibilitychange", onHide);
-                        window.removeEventListener("blur", onHide);
-                    };
-                    const onHide = (): void => {
-                        if (document.hidden || document.visibilityState === "hidden") cleanup();
-                    };
-                    document.addEventListener("visibilitychange", onHide);
-                    window.addEventListener("blur", onHide);
-                    if (fallbackHref && fallbackDelayMs > 0) {
-                        timer = window.setTimeout(() => {
-                            if (done) return;
-                            cleanup();
-                            if (!document.hidden) {
-                                try {
-                                    window.location.assign(fallbackHref);
-                                } catch {
-                                    /* ignore */
-                                }
-                            }
-                        }, fallbackDelayMs);
-                    }
-                    a.click();
-                    if (!fallbackHref || fallbackDelayMs <= 0) a.remove();
-                    return true;
-                } catch {
-                    return false;
-                }
-            };
             /* Open in app for sibling SKU views: friendly custom scheme / installed PWA handler. */
             if (view && !externalHref) {
                 try {
                     const eco = await import(
                         "../../../../subsystem/src/other/config/ecosystem-skus.ts"
                     );
-                    const { getInstalledRelatedApps } = await import(
+                    const { isPwaInstalledForSku } = await import(
                         "../../../../subsystem/src/routing/pwa/pwa-install.ts"
                     );
                     const targetSku = eco.siblingSkuForView(view);
@@ -1416,22 +1365,20 @@ const installBuiltins = (): void => {
                             const ua = String(globalThis.navigator?.userAgent || "");
                             if (/android/i.test(ua)) {
                                 showSuccess("Opening in app…");
-                                clickSchemeAnchor(friendlyUrl, absoluteAppUrl, 1400);
+                                eco.clickCustomSchemeLink(friendlyUrl, {
+                                    fallbackHref: absoluteAppUrl,
+                                    fallbackDelayMs: 1400
+                                });
                                 return;
                             }
-                            if (protocolUrl) {
+                            if (protocolUrl && targetSku) {
                                 try {
-                                    const installed = await getInstalledRelatedApps();
-                                    const targetPath = appUrl
-                                        ? new URL(appUrl, globalThis.location?.href || undefined).pathname
-                                        : "";
-                                    const hasTarget = installed.some(
-                                        (row) =>
-                                            String(row?.platform || "").toLowerCase() === "webapp" &&
-                                            (String(row?.url || "").includes(targetPath) ||
-                                                String(row?.id || "").includes(targetPath))
-                                    );
-                                    if (hasTarget && clickSchemeAnchor(protocolUrl)) return;
+                                    if (
+                                        (await isPwaInstalledForSku(targetSku)) &&
+                                        eco.clickCustomSchemeLink(protocolUrl)
+                                    ) {
+                                        return;
+                                    }
                                 } catch {
                                     /* related-app probe unsupported */
                                 }
