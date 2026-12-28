@@ -1757,12 +1757,17 @@ let windowOpenThrottled = Date.now();
 export const openInDetachedBrowserWindow = (href: string): boolean => {
     const url = String(href || "").trim();
     if (!url || typeof window === "undefined") return false;
+
+    if (!(url.startsWith("http:") || url.startsWith("https:") || url.startsWith("blob:") || url.startsWith("data:") || url.startsWith("file:"))) {
+        document.location = url;
+        return true;
+    }
+
     try {
         /* Do NOT put noopener in the features string — that forces a null return even on success. */
         const name = `cwsp-native-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-        const features =
-            "popup,menubar=false,toolbar=false,location=false,scrollbars=false,status=false,width=1280,height=800";
-        const opened = ((Date.now() - windowOpenThrottled) > 200) ? window.open(url, name, features) : null;
+        const features = "popup=yes,noreferrer,width=1280,height=800"; //,menubar=no,toolbar=no,location=no,scrollbars=no,status=no
+        const opened = ((Date.now() - windowOpenThrottled) > 200) ? window.open(url, /*name*/"_blank", features) : null;
         windowOpenThrottled = Date.now();
         if (opened) {
             try {
