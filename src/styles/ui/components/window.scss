@@ -452,7 +452,7 @@
     position: relative;
     z-index: 50;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
     align-items: center;
     gap: var(--ui-win-gap);
     min-block-size: var(--ui-win-titlebar-height);
@@ -488,6 +488,76 @@
         font-weight: 600;
         letter-spacing: -0.01em;
     }
+}
+
+.title-menu {
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    inline-size: var(--ui-win-control-size);
+    block-size: var(--ui-win-control-size);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: var(--ui-win-control-bg);
+    color: var(--ui-win-control-fg);
+    cursor: pointer;
+    pointer-events: auto;
+    touch-action: manipulation;
+    transition: background-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
+
+    &:hover {
+        background: var(--ui-win-control-bg-hover);
+    }
+    &:active {
+        transform: scale(0.94);
+    }
+    &:focus-visible {
+        outline: 2px solid color-mix(in oklab, var(--color-primary, #5a7fff) 70%, transparent);
+        outline-offset: 2px;
+    }
+}
+
+.title-menu-bars {
+    display: inline-flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px;
+    inline-size: 14px;
+    block-size: 14px;
+    pointer-events: none;
+
+    i {
+        display: block;
+        inline-size: 100%;
+        block-size: 2px;
+        border-radius: 2px;
+        background: currentColor;
+    }
+}
+
+:host(:not([data-window-menu])) .title-menu {
+    display: none !important;
+}
+
+:host(:not([data-window-menu])) .title-handler {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+/* Keep the menu reachable in mobile/status-gap full-bleed title strips. */
+:host(ui-window[data-mobile-max][data-window-menu]) .title-menu,
+:host(ui-window[data-status-gap][data-window-menu]) .title-menu {
+    display: inline-flex !important;
+    pointer-events: auto !important;
+    position: relative;
+    z-index: 55;
+}
+
+:host(ui-window[data-mobile-max][data-window-menu]) .title-handler,
+:host(ui-window[data-status-gap][data-window-menu]) .title-handler {
+    pointer-events: auto;
 }
 
 .title-handler-actions {

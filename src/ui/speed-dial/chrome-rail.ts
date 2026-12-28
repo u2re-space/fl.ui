@@ -10,9 +10,8 @@
 import { closeCalendarFlyout, toggleCalendarFlyout } from "fl-ui/navigation/calendar/CalendarFlyout";
 import { toggleQuickSettingsFlyout } from "fl-ui/navigation/settings/QuickSettings";
 import { getSpeedDialViewOpener } from "./view-opener";
-import { openSiblingViewInApp } from "./action-registry";
-import { canUseNativeOpenUri } from "./launcher-state";
 import { bindRailItemMenu } from "./rail-menu";
+import { openSidebarTarget } from "./sidebar-open";
 import { applyTilesLockedAttr, isTilesLocked, setTilesLocked, TILES_LOCKED_EVENT } from "./tiles-lock";
 
 const RAIL_OPEN_KEY = "cw::workspace::speed-dial::chrome-rail-open";
@@ -123,16 +122,11 @@ export function mountChromeRail(host: HTMLElement): () => void {
                     return;
                 }
                 if (entry.openView) {
-                    /* PWA shell: Calendar rail matches other sibling rails — open APK/PWA first. */
-                    if (!canUseNativeOpenUri()) {
-                        void openSiblingViewInApp(entry.openView, { fallback: "new-tab" }).then(
-                            (opened) => {
-                                if (!opened) runOpenView();
-                            }
-                        );
-                        return;
-                    }
-                    runOpenView();
+                    openSidebarTarget(entry.openView, {
+                        kind: "apps",
+                        openEmbedded: runOpenView,
+                        autoEmbeddedOnNative: true
+                    });
                     return;
                 }
                 if (entry.flyout === "calendar") toggleCalendarFlyout(btn);

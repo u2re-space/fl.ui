@@ -1766,7 +1766,8 @@ export const openInDetachedBrowserWindow = (href: string): boolean => {
     try {
         /* Do NOT put noopener in the features string — that forces a null return even on success. */
         const name = `cwsp-native-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-        const features = "popup=yes,noreferrer,width=1280,height=800"; //,menubar=no,toolbar=no,location=no,scrollbars=no,status=no
+        /* INVARIANT: no `noreferrer`/`noopener` in features — Chromium returns null even when the window opened. */
+        const features = "popup=yes,width=1280,height=800"; //,menubar=no,toolbar=no,location=no,scrollbars=no,status=no
         const opened = ((Date.now() - windowOpenThrottled) > 200) ? window.open(url, /*name*/"_blank", features) : null;
         windowOpenThrottled = Date.now();
         if (opened) {

@@ -19,6 +19,7 @@ import { booleanRef, effect } from "@fest-lib/object";
 import { Windows2 } from "@fest-lib/fl-ui";
 import type { WindowChromeModel } from "../frame/window-shell.js";
 import { exitElementViaLayer, startElementEnter } from "fl-ui/containers/motion";
+import { openUnifiedContextMenu } from "fl-ui/explorer/ContextMenu";
 
 void Windows2;
 
@@ -78,6 +79,12 @@ export type MountUiWindowOptions = {
     managedViewKey?: string;
     /** When true, start already in native-mode (mono `/explorer?native=1`). */
     startNative?: boolean;
+    /** Titlebar hamburger menu: main section + Settings/History for this managed window. */
+    windowMenu?: {
+        mainLabel: string;
+        mainIcon?: string;
+        onSelect: (item: "main" | "settings" | "history") => void;
+    };
 };
 
 /**
@@ -124,6 +131,55 @@ export function mountUiWindow(
 
     win.append(titleEl, content);
     host.appendChild(win);
+
+    const windowMenu = options.windowMenu;
+    if (windowMenu) {
+        win.setAttribute("data-window-menu", "");
+        win.addEventListener("window-menu", (ev) => {
+            const detail = (ev as CustomEvent<{ anchor?: HTMLElement }>).detail;
+            const anchor = detail?.anchor;
+            let x = 12;
+            let y = 64;
+            try {
+                const rect = anchor?.getBoundingClientRect?.();
+                if (rect && (rect.width > 0 || rect.height > 0)) {
+                    x = rect.left;
+                    y = rect.bottom + 6;
+                } else {
+                    const wr = (win as HTMLElement).getBoundingClientRect();
+                    x = wr.left + 10;
+                    y = wr.top + 42;
+                }
+            } catch {
+                /* keep fallback point */
+            }
+            openUnifiedContextMenu({
+                x,
+                y,
+                compact: true,
+                items: [
+                    {
+                        id: "window-menu-main",
+                        label: windowMenu.mainLabel,
+                        icon: windowMenu.mainIcon || "app-window",
+                        action: () => windowMenu.onSelect("main")
+                    },
+                    {
+                        id: "window-menu-settings",
+                        label: "Settings",
+                        icon: "gear-six",
+                        action: () => windowMenu.onSelect("settings")
+                    },
+                    {
+                        id: "window-menu-history",
+                        label: "History",
+                        icon: "clock-counter-clockwise",
+                        action: () => windowMenu.onSelect("history")
+                    }
+                ]
+            });
+        });
+    }
 
     const managedKey = String(options?.managedViewKey ?? "").trim();
     if (managedKey) {

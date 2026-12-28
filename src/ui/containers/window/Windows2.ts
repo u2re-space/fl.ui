@@ -92,6 +92,15 @@ export class Windows2 extends UIElement {
     render = function (this: Windows2) {
         return H`<div class="window-container" part="window-container">
             <header class="title-handler" part="title-handler">
+                <button
+                    class="title-menu"
+                    type="button"
+                    aria-label="Window menu"
+                    title="Menu"
+                    data-no-drag
+                >
+                    <span class="title-menu-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+                </button>
                 <div class="title-handler-main" part="title">
                     <slot name="title"></slot>
                 </div>
@@ -637,6 +646,21 @@ export class Windows2 extends UIElement {
                 if (ev.button !== 0) return;
                 // WHY: titlebar `touch-action: none` can suppress click synthesis on some engines.
                 run(ev);
+            };
+        }
+        const menuBtn = root.querySelector(".title-menu") as HTMLButtonElement | null;
+        if (menuBtn) {
+            menuBtn.onclick = (ev: Event) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                ev.stopImmediatePropagation?.();
+                this.dispatchEvent(
+                    new CustomEvent("window-menu", {
+                        bubbles: true,
+                        composed: true,
+                        detail: { anchor: menuBtn }
+                    })
+                );
             };
         }
     }

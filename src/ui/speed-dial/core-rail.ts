@@ -5,12 +5,9 @@
  * Reason for changes: Tap outside the open core rail dismisses it.
  */
 
-import {
-    getSpeedDialActionRegistry,
-    openSiblingViewInApp,
-    tryLaunchSiblingView
-} from "./action-registry";
+import { getSpeedDialActionRegistry } from "./action-registry";
 import { bindRailItemMenu } from "./rail-menu";
+import { openSidebarTarget } from "./sidebar-open";
 import {
     NAVIGATION_SHORTCUTS,
     speedDialItems,
@@ -92,12 +89,8 @@ const runCoreView = (view: string): void => {
             return;
         }
     }
-    void tryLaunchSiblingView(view).then((launched) => {
-        if (launched) return;
-        void openSiblingViewInApp(view, { fallback: "new-tab" }).then((opened) => {
-            if (opened) return;
-            runCoreViewInProcess(view);
-        });
+    openSidebarTarget(view, {
+        openEmbedded: () => runCoreViewInProcess(view)
     });
 };
 
