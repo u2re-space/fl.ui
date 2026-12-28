@@ -20,6 +20,7 @@ import {
     resolveSpeedDialCellFromClientPoint,
     applyItemIconScaleToElement,
     applyIconScaleToPaintedNodes,
+    openInNewBrowserTab,
     tileIconFetchSize,
     type LauncherAppPinPayload
 } from "fl-ui/speed-dial/launcher-state";
@@ -45,6 +46,7 @@ import {
     getCachedIconResourceObjectUrl,
     getCachedLauncherIconObjectUrl,
     isAndroidIconRef,
+    openSiblingViewInApp,
     resolveIconResourceUrl
 } from "fl-ui/speed-dial/action-registry";
 import { openUnifiedContextMenu } from "fl-ui/explorer/ContextMenu";
@@ -166,18 +168,51 @@ export function isLauncherSku(): boolean {
     );
 }
 
-/** App Menu mounts for Android launcher SKU or CRX bookmarks Start. */
-export function isAppMenuEnabled(): boolean {
-    return isLauncherSku() || hasBookmarksMenuApi();
+function isCapacitorNativeShell(): boolean {
+    try {
+        const c = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+        if (typeof c?.isNativePlatform === "function" && c.isNativePlatform()) return true;
+        return document.documentElement?.dataset?.cwspNativeShell === "capacitor";
+    } catch {
+        return false;
+    }
 }
 
-export type AppMenuMode = "launcher" | "bookmarks";
+/** Environment shell (including PWA CWSP-shell) — App Menu mounts without Android launcher bridge. */
+export function isCwspEnvironmentShell(): boolean {
+    try {
+        const surface = String(document.documentElement?.dataset?.cwspSurface || "");
+        if (surface === "environment" || surface === "vds-main") return true;
+        return Boolean(document.querySelector(".env-shell-root"));
+    } catch {
+        return false;
+    }
+}
+
+/** App Menu mounts for Android launcher SKU, PWA environment shell, or CRX bookmarks Start. */
+export function isAppMenuEnabled(): boolean {
+    return isLauncherSku() || hasBookmarksMenuApi() || isCwspEnvironmentShell();
+}
+
+export type AppMenuMode = "launcher" | "bookmarks" | "pwa";
 
 export function resolveAppMenuMode(): AppMenuMode | null {
-    if (isLauncherSku()) return "launcher";
     if (hasBookmarksMenuApi()) return "bookmarks";
+    if (isLauncherSku()) return isCapacitorNativeShell() ? "launcher" : "pwa";
+    if (isCwspEnvironmentShell()) return "pwa";
     return null;
 }
+
+const isMobileAppMenuLayout = (): boolean => {
+    try {
+        return (
+            typeof matchMedia === "function" &&
+            matchMedia("(max-width: 640px), (pointer: coarse), (hover: none)").matches
+        );
+    } catch {
+        return false;
+    }
+};
 
 async function resolveLauncherBridge(): Promise<LauncherBridgeApi | null> {
     if (registeredLauncherBridge) return registeredLauncherBridge;
@@ -212,7 +247,11 @@ export type PwaAppEntry = {
     launchUrl?: string;
     iconUrl?: string;
     managementId?: string;
-    source?: "management" | "related" | string;
+    source?: "management" | "related" | "ecosystem" | string;
+    /** Ecosystem SKU/app metadata (PWA shell App Menu). */
+    sku?: string;
+    view?: string;
+    glyph?: string;
 };
 
 type PwaAppsApi = {
@@ -434,6 +473,84 @@ export function createChromePwaAppsApi(raw?: ChromeManagementApi | null): PwaApp
                 /* fall through */
             }
             globalThis.open?.(url, "_blank", "noopener,noreferrer");
+        }
+    };
+}
+
+const ECOSYSTEM_APP_ORDER = ["launcher", "document", "explorer", "process", "calendar", "transfer"] as const;
+const ECOSYSTEM_APP_LABELS: Record<string, string> = {
+    launcher: "Launcher",
+    document: "Document",
+    explorer: "Explorer",
+    process: "Process",
+    calendar: "Calendar",
+    transfer: "Transfer"
+};
+
+/** PWA shell App Menu — fixed ecosystem apps; Android/PWA handoff uses app links/schemes. */
+export function createEcosystemPwaAppsApi(): PwaAppsApi {
+    const list = async (): Promise<PwaAppEntry[]> => {
+        try {
+            const eco = (await import(
+                "com/other/config/ecosystem-skus"
+            )) as {
+                ECOSYSTEM_SKUS: Record<string, { defaultView?: string; phosphorIcon?: string }>;
+                pwaAppUrlForSku: (sku: string) => string | null;
+            };
+            const rows: PwaAppEntry[] = [];
+            for (const sku of ECOSYSTEM_APP_ORDER) {
+                const rec = eco.ECOSYSTEM_SKUS[sku];
+                if (!rec) continue;
+                const launchUrl = String(eco.pwaAppUrlForSku(sku) || "").trim();
+                let iconUrl = "";
+                try {
+                    if (launchUrl) {
+                        iconUrl = new URL(
+                            "pwa/icons/icon.png",
+                            new URL(launchUrl, globalThis.location?.href || undefined)
+                        ).href;
+                    }
+                } catch {
+                    /* icon optional — fallback glyph */
+                }
+                rows.push({
+                    id: `eco:${sku}`,
+                    name: ECOSYSTEM_APP_LABELS[sku] || sku,
+                    launchUrl: launchUrl || undefined,
+                    iconUrl: iconUrl || undefined,
+                    source: "ecosystem",
+                    sku,
+                    view: String(rec.defaultView || ""),
+                    glyph: String(rec.phosphorIcon || "app-window")
+                });
+            }
+            return rows;
+        } catch {
+            return [];
+        }
+    };
+    return {
+        list,
+        async open(app: PwaAppEntry): Promise<void> {
+            const eco = (await import(
+                "com/other/config/ecosystem-skus"
+            )) as {
+                ECOSYSTEM_SKUS: Record<string, { defaultView?: string }>;
+                pwaAppUrlForSku: (sku: string) => string | null;
+            };
+            const sku = String(app?.sku || app?.id?.replace(/^eco:/, "") || "").trim();
+            if (!sku) throw new Error("App launch unavailable");
+            if (sku !== "launcher") {
+                const view = String(app.view || eco.ECOSYSTEM_SKUS[sku]?.defaultView || "").trim();
+                if (view && (await openSiblingViewInApp(view, { fallback: "new-tab" }))) return;
+            }
+            const url = String(app.launchUrl || eco.pwaAppUrlForSku(sku) || "").trim();
+            if (!url) throw new Error("App launch unavailable");
+            if (sku === "launcher") {
+                globalThis.location?.assign?.(url);
+                return;
+            }
+            if (!openInNewBrowserTab(url)) throw new Error("App launch unavailable");
         }
     };
 }
@@ -1381,7 +1498,11 @@ function bindBookmarkTileContextMenu(
     });
 }
 
-function renderPwaAppTile(app: PwaAppEntry, api: PwaAppsApi): HTMLElement {
+function renderPwaAppTile(
+    app: PwaAppEntry,
+    api: PwaAppsApi,
+    opts: { allowPin?: boolean; hooks?: TileDragHooks } = {}
+): HTMLElement {
     const tile = document.createElement("button");
     tile.type = "button";
     tile.className = "env-shell-app-menu__tile";
@@ -1399,12 +1520,21 @@ function renderPwaAppTile(app: PwaAppEntry, api: PwaAppsApi): HTMLElement {
     tile.append(iconPlate, label);
     paintAppMenuIconPlate(iconPlate, {
         chrome: getAppMenuTileChrome(chromeKey),
-        fallbackGlyph: "app-window",
+        fallbackGlyph: app.glyph || "app-window",
         resourceUrl: app.iconUrl,
         launcher: true
     });
 
+    const asBookmarkEntry = (): BookmarkMenuEntry => ({
+        id: app.id,
+        title: app.name,
+        url: String(app.launchUrl || "").trim()
+    });
     const launch = async (): Promise<void> => {
+        if (opts.allowPin) {
+            pushRecentBookmark(asBookmarkEntry());
+            opts.hooks?.onAppsChanged?.();
+        }
         try {
             await api.open(app);
         } catch {
@@ -1419,6 +1549,7 @@ function renderPwaAppTile(app: PwaAppEntry, api: PwaAppsApi): HTMLElement {
     tile.addEventListener("contextmenu", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        const pinned = opts.allowPin ? isBookmarkPinnedToStart(app.id) : false;
         openUnifiedContextMenu({
             x: ev.clientX,
             y: ev.clientY,
@@ -1429,7 +1560,34 @@ function renderPwaAppTile(app: PwaAppEntry, api: PwaAppsApi): HTMLElement {
                     label: "Open",
                     icon: "arrow-square-out",
                     action: () => void launch()
-                }
+                },
+                ...(opts.allowPin
+                    ? [
+                          pinned
+                              ? {
+                                    id: "unpin-start",
+                                    label: "Unpin from Start",
+                                    icon: "push-pin-slash",
+                                    action: () => {
+                                        if (unpinBookmarkFromStart(app.id)) {
+                                            showSuccess(`Unpinned “${app.name}”`);
+                                            opts.hooks?.onStartPinsChanged?.();
+                                        }
+                                    }
+                                }
+                              : {
+                                    id: "pin-start",
+                                    label: "Pin to Start",
+                                    icon: "push-pin",
+                                    action: () => {
+                                        if (pinBookmarkToStart(asBookmarkEntry())) {
+                                            showSuccess(`Pinned “${app.name}” to Start`);
+                                            opts.hooks?.onStartPinsChanged?.();
+                                        }
+                                    }
+                                }
+                      ]
+                    : [])
             ]
         });
     });
@@ -1528,7 +1686,14 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
     ensureDocumentStyles();
 
     const mode = resolveAppMenuMode();
-    const pwaAppsApi = mode === "bookmarks" ? createChromePwaAppsApi() : null;
+    const pwaLayoutMobile = mode === "pwa" && isMobileAppMenuLayout();
+    const splitLayout = mode === "bookmarks" || (mode === "pwa" && !pwaLayoutMobile);
+    const pwaAppsApi =
+        mode === "bookmarks"
+            ? createChromePwaAppsApi()
+            : mode === "pwa"
+              ? createEcosystemPwaAppsApi()
+              : null;
     const root = document.createElement("div");
     root.className = "env-shell-app-menu";
     root.hidden = true;
@@ -1536,6 +1701,7 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
     root.setAttribute("aria-modal", "false");
     root.setAttribute("aria-label", mode === "bookmarks" ? "Bookmarks" : "Apps");
     if (mode) root.setAttribute("data-menu-mode", mode);
+    if (mode === "pwa") root.setAttribute("data-app-menu-pwa", "");
 
     const syncAppMenuColorScheme = (): void => {
         try {
@@ -1574,7 +1740,7 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
 
     const panel = document.createElement("div");
     panel.className = "env-shell-app-menu__panel";
-    if (mode === "bookmarks") panel.setAttribute("data-layout", "start-split");
+    if (splitLayout) panel.setAttribute("data-layout", "start-split");
 
     const backdrop = document.createElement("div");
     backdrop.className = "env-shell-app-menu__backdrop";
@@ -1642,11 +1808,14 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
 
     const startBody = document.createElement("div");
     startBody.className = "env-shell-app-menu__start-body";
-    startBody.hidden = mode !== "bookmarks";
+    startBody.hidden = !splitLayout;
 
     const leftCol = document.createElement("div");
     leftCol.className = "env-shell-app-menu__start-left";
-    leftCol.setAttribute("aria-label", "Installed apps, pinned and recent bookmarks");
+    leftCol.setAttribute(
+        "aria-label",
+        mode === "pwa" ? "Pinned and recent apps" : "Installed apps, pinned and recent bookmarks"
+    );
 
     const appsHeading = document.createElement("div");
     appsHeading.className = "env-shell-app-menu__start-heading";
@@ -1695,8 +1864,9 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
     rightCol.append(crumb, gridHost);
     startBody.append(leftCol, rightCol);
 
-    if (mode === "bookmarks") {
+    if (splitLayout) {
         panel.append(banner, tools, startBody);
+        rightCol.append(crumb, gridHost);
     } else {
         panel.append(banner, tools, gridHost);
     }
@@ -1864,8 +2034,16 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
 
     const paintCrumb = (): void => {
         crumbNav.replaceChildren();
-        crumbActions.hidden = mode !== "bookmarks" || !resolveBookmarksMenuApi()?.create;
-        if (mode !== "bookmarks") return;
+        const activeMode = resolveAppMenuMode();
+        crumbActions.hidden = activeMode !== "bookmarks" || !resolveBookmarksMenuApi()?.create;
+        if (activeMode === "pwa") {
+            const label = document.createElement("span");
+            label.className = "env-shell-app-menu__crumb-item";
+            label.textContent = "Ecosystem apps";
+            crumbNav.appendChild(label);
+            return;
+        }
+        if (activeMode !== "bookmarks") return;
         const rootBtn = document.createElement("button");
         rootBtn.type = "button";
         rootBtn.className = "env-shell-app-menu__crumb-item";
@@ -1928,6 +2106,94 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
         searchQuery = "";
         search.value = "";
         void refresh();
+    };
+
+    const populatePwaApps = async (api: PwaAppsApi, gen: number, split: boolean): Promise<void> => {
+        paintCrumb();
+        let apps: PwaAppEntry[] = [];
+        try {
+            apps = await api.list();
+        } catch {
+            apps = [];
+        }
+        if (gen !== refreshGen) return;
+        const q = searchQuery.trim().toLowerCase();
+        const visible = q
+            ? apps.filter(
+                  (app) =>
+                      app.name.toLowerCase().includes(q) ||
+                      app.id.toLowerCase().includes(q) ||
+                      String(app.launchUrl || "").toLowerCase().includes(q)
+              )
+            : [...apps];
+        const prefs = peekAppMenuSort();
+        const mapped = visible.map((app) => ({
+            app,
+            sortable: {
+                packageName: String(app.sku || app.id),
+                label: app.name,
+                componentName: String(app.view || ""),
+                category: "ecosystem"
+            }
+        }));
+        const sortedSortables = sortLauncherApps(
+            mapped.map((m) => m.sortable),
+            prefs
+        );
+        const byKey = new Map(mapped.map((m) => [m.sortable.packageName, m.app]));
+        const sorted = sortedSortables
+            .map((s) => byKey.get(String(s.packageName)))
+            .filter((x): x is PwaAppEntry => Boolean(x));
+
+        if (split) {
+            const appById = new Map(apps.map((app) => [app.id, app]));
+            const fillLeft = (
+                host: HTMLElement,
+                entries: BookmarkMenuEntry[],
+                emptyLabel: string
+            ): void => {
+                host.replaceChildren();
+                if (!entries.length) {
+                    const empty = document.createElement("p");
+                    empty.className = "env-shell-app-menu__empty env-shell-app-menu__empty--compact";
+                    empty.textContent = emptyLabel;
+                    host.appendChild(empty);
+                    return;
+                }
+                for (const entry of entries) {
+                    const fallbackSku = String(entry.id || "").replace(/^eco:/, "");
+                    const app =
+                        appById.get(entry.id) ||
+                        ({
+                            id: entry.id,
+                            name: entry.title,
+                            launchUrl: entry.url,
+                            source: "ecosystem",
+                            sku: fallbackSku,
+                            view: ""
+                        } as PwaAppEntry);
+                    host.appendChild(
+                        renderPwaAppTile(app, api, { allowPin: true, hooks: tileDragHooks })
+                    );
+                }
+            };
+            fillLeft(pinnedList, readPinnedBookmarks(), "No pinned apps");
+            fillLeft(recentList, readRecentBookmarks(), "No recent apps");
+        }
+
+        gridHost.replaceChildren();
+        if (!sorted.length) {
+            const empty = document.createElement("p");
+            empty.className = "env-shell-app-menu__empty";
+            empty.textContent = searchQuery ? "No matching apps" : "No apps found";
+            gridHost.appendChild(empty);
+            return;
+        }
+        const frag = document.createDocumentFragment();
+        for (const app of sorted) {
+            frag.appendChild(renderPwaAppTile(app, api, { allowPin: true, hooks: tileDragHooks }));
+        }
+        gridHost.appendChild(frag);
     };
 
     const populateBookmarks = async (api: BookmarksMenuApi, gen: number): Promise<void> => {
@@ -2071,6 +2337,35 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
             }
             bannerAction.hidden = true;
             await populateBookmarks(api, gen);
+            return;
+        }
+
+        if (activeMode === "pwa") {
+            const mobile = isMobileAppMenuLayout();
+            if (mobile) {
+                panel.removeAttribute("data-layout");
+                startBody.hidden = true;
+                panel.replaceChildren(banner, tools, gridHost);
+            } else {
+                panel.setAttribute("data-layout", "start-split");
+                startBody.hidden = false;
+                if (gridHost.parentElement !== rightCol) rightCol.append(crumb, gridHost);
+                panel.replaceChildren(banner, tools, startBody);
+            }
+            banner.hidden = true;
+            bannerAction.hidden = true;
+            search.hidden = false;
+            tools.hidden = false;
+            gridHost.hidden = false;
+            const api = pwaAppsApi;
+            if (!api) {
+                const empty = document.createElement("p");
+                empty.className = "env-shell-app-menu__empty";
+                empty.textContent = "Ecosystem apps unavailable";
+                gridHost.replaceChildren(empty);
+                return;
+            }
+            await populatePwaApps(api, gen, !mobile);
             return;
         }
 

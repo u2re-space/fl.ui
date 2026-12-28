@@ -66,6 +66,8 @@ export type EnvWindowTaskDescriptor = {
     focused?: boolean;
     minimized?: boolean;
     visible?: boolean;
+    /** PWA iframe embed window (owned/closed by parent shell on Back). */
+    iframe?: boolean;
 };
 
 export type EnvironmentTaskbarOptions = {

@@ -574,6 +574,86 @@ export async function tryLaunchSiblingView(view: string): Promise<boolean> {
     }
 }
 
+export type OpenSiblingViewInAppOptions = {
+    src?: string;
+    filename?: string;
+    fallbackHref?: string;
+    /** When no installed app/PWA handles a desktop page, open the sibling PWA URL. */
+    fallback?: "none" | "new-tab";
+    silent?: boolean;
+};
+
+/**
+ * Open a sibling SKU view in its Capacitor APK or installed PWA.
+ * Android browsers use the friendly scheme (OS opens the APK) with a PWA URL fallback;
+ * desktop PWAs use the web+ protocol handler when the sibling PWA is installed.
+ */
+export async function openSiblingViewInApp(
+    view: string,
+    opts: OpenSiblingViewInAppOptions = {}
+): Promise<boolean> {
+    const targetView = String(view || "").trim();
+    if (!targetView) return false;
+    try {
+        const eco = await import("../../../../subsystem/src/other/config/ecosystem-skus.ts");
+        const { isPwaInstalledForSku } = await import(
+            "../../../../subsystem/src/routing/pwa/pwa-install.ts"
+        );
+        const targetSku = eco.siblingSkuForView(targetView);
+        if (!targetSku) return false;
+        const sharedParams: Record<string, string> = { view: targetView };
+        const srcCandidate = String(opts.src || "").trim();
+        if (srcCandidate) {
+            sharedParams.src = srcCandidate;
+            const filename = String(opts.filename || "").trim();
+            if (filename) sharedParams.filename = filename;
+        }
+        const friendlyUrl = eco.buildSchemeUrlForView(targetView, sharedParams, "friendly");
+        const protocolUrl = eco.buildSchemeUrlForView(targetView, sharedParams, "protocol");
+        const appUrl = eco.pwaAppUrlForSku(targetSku);
+        const absoluteAppUrl = appUrl
+            ? new URL(appUrl, globalThis.location?.href || undefined).href
+            : String(opts.fallbackHref || "").trim();
+        if (friendlyUrl) {
+            if (canUseNativeOpenUri()) {
+                const bridge = await resolveLauncherBridgeForSpeedDial();
+                if (
+                    bridge?.launcherOpenUri &&
+                    (await bridge
+                        .launcherOpenUri(friendlyUrl, { chooser: false })
+                        .catch(() => false))
+                ) {
+                    return true;
+                }
+                if (await launchEcosystemSku(targetSku)) return true;
+            } else if (eco.isAndroidBrowserSurface()) {
+                if (!opts.silent) showSuccess("Opening in app…");
+                return eco.clickCustomSchemeLink(friendlyUrl, {
+                    fallbackHref: absoluteAppUrl,
+                    fallbackDelayMs: 1400
+                });
+            } else if (protocolUrl) {
+                try {
+                    if (
+                        (await isPwaInstalledForSku(targetSku)) &&
+                        eco.clickCustomSchemeLink(protocolUrl)
+                    ) {
+                        return true;
+                    }
+                } catch {
+                    /* related-app probe unsupported */
+                }
+            }
+        }
+        if (opts.fallback === "new-tab" && absoluteAppUrl) {
+            return openInNewBrowserTab(absoluteAppUrl);
+        }
+    } catch (e) {
+        console.warn("[speed-dial] open-in-app scheme failed", e);
+    }
+    return false;
+}
+
 const viewIdForLinkTarget = (target: string): string => {
     if (target === "document") return "viewer";
     if (target === "transfer") return "network";
@@ -1324,69 +1404,20 @@ const installBuiltins = (): void => {
             }
             /* Open in app for sibling SKU views: friendly custom scheme / installed PWA handler. */
             if (view && !externalHref) {
-                try {
-                    const eco = await import(
-                        "../../../../subsystem/src/other/config/ecosystem-skus.ts"
-                    );
-                    const { isPwaInstalledForSku } = await import(
-                        "../../../../subsystem/src/routing/pwa/pwa-install.ts"
-                    );
-                    const targetSku = eco.siblingSkuForView(view);
-                    const sharedParams: Record<string, string> = { view };
-                    const srcCandidate = String(
-                        (meta as { src?: string; path?: string } | null)?.src ||
-                            (meta as { path?: string } | null)?.path ||
-                            ""
-                    ).trim();
-                    if (srcCandidate) {
-                        sharedParams.src = srcCandidate;
-                        const label = String(item?.label || meta?.description || "").trim();
-                        if (label) sharedParams.filename = label;
-                    }
-                    const friendlyUrl = eco.buildSchemeUrlForView(view, sharedParams, "friendly");
-                    const protocolUrl = eco.buildSchemeUrlForView(view, sharedParams, "protocol");
-                    const appUrl = targetSku ? eco.pwaAppUrlForSku(targetSku) : null;
-                    const absoluteAppUrl = appUrl
-                        ? new URL(appUrl, globalThis.location?.href || undefined).href
-                        : href;
-                    if (friendlyUrl) {
-                        if (canUseNativeOpenUri()) {
-                            const bridge = await resolveLauncherBridgeForSpeedDial();
-                            if (
-                                bridge?.launcherOpenUri &&
-                                (await bridge
-                                    .launcherOpenUri(friendlyUrl, { chooser: false })
-                                    .catch(() => false))
-                            ) {
-                                return;
-                            }
-                            if (targetSku && (await launchEcosystemSku(targetSku))) return;
-                        } else {
-                            const ua = String(globalThis.navigator?.userAgent || "");
-                            if (/android/i.test(ua)) {
-                                showSuccess("Opening in app…");
-                                eco.clickCustomSchemeLink(friendlyUrl, {
-                                    fallbackHref: absoluteAppUrl,
-                                    fallbackDelayMs: 1400
-                                });
-                                return;
-                            }
-                            if (protocolUrl && targetSku) {
-                                try {
-                                    if (
-                                        (await isPwaInstalledForSku(targetSku)) &&
-                                        eco.clickCustomSchemeLink(protocolUrl)
-                                    ) {
-                                        return;
-                                    }
-                                } catch {
-                                    /* related-app probe unsupported */
-                                }
-                            }
-                        }
-                    }
-                } catch (e) {
-                    console.warn("[speed-dial] open-in-app scheme failed", e);
+                const srcCandidate = String(
+                    (meta as { src?: string; path?: string } | null)?.src ||
+                        (meta as { path?: string } | null)?.path ||
+                        ""
+                ).trim();
+                const label = String(item?.label || meta?.description || "").trim();
+                if (
+                    await openSiblingViewInApp(view, {
+                        src: srcCandidate,
+                        filename: label,
+                        fallbackHref: href
+                    })
+                ) {
+                    return;
                 }
             }
             /* Prefer plain content/file/http over intent: that embeds publisher package. */

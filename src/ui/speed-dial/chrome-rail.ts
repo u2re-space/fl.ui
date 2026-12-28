@@ -10,6 +10,9 @@
 import { closeCalendarFlyout, toggleCalendarFlyout } from "fl-ui/navigation/calendar/CalendarFlyout";
 import { toggleQuickSettingsFlyout } from "fl-ui/navigation/settings/QuickSettings";
 import { getSpeedDialViewOpener } from "./view-opener";
+import { openSiblingViewInApp } from "./action-registry";
+import { canUseNativeOpenUri } from "./launcher-state";
+import { bindRailItemMenu } from "./rail-menu";
 import { applyTilesLockedAttr, isTilesLocked, setTilesLocked, TILES_LOCKED_EVENT } from "./tiles-lock";
 
 const RAIL_OPEN_KEY = "cw::workspace::speed-dial::chrome-rail-open";
@@ -105,26 +108,47 @@ export function mountChromeRail(host: HTMLElement): () => void {
                 btn.toggleAttribute("data-pressed", locked);
             }
             btn.innerHTML = `<ui-icon icon="${entry.icon}" icon-style="duotone" aria-hidden="true"></ui-icon><span class="speed-dial-chrome-rail__label">${entry.label}</span>`;
-            btn.addEventListener("click", (ev) => {
-                ev.preventDefault();
-                ev.stopPropagation();
+            const runOpenView = (): void => {
+                const opener = getSpeedDialViewOpener();
+                if (typeof opener === "function") {
+                    closeCalendarFlyout();
+                    opener(entry.openView as string, {});
+                    return;
+                }
+                if (entry.id === "calendar") toggleCalendarFlyout(btn);
+            };
+            const runEntry = (): void => {
                 if (entry.id === "tiles-lock") {
                     setTilesLocked(!isTilesLocked());
                     return;
                 }
                 if (entry.openView) {
-                    const opener = getSpeedDialViewOpener();
-                    if (typeof opener === "function") {
-                        closeCalendarFlyout();
-                        opener(entry.openView, {});
+                    /* PWA shell: Calendar rail matches other sibling rails — open APK/PWA first. */
+                    if (!canUseNativeOpenUri()) {
+                        void openSiblingViewInApp(entry.openView, { fallback: "new-tab" }).then(
+                            (opened) => {
+                                if (!opened) runOpenView();
+                            }
+                        );
                         return;
                     }
-                    if (entry.id === "calendar") toggleCalendarFlyout(btn);
+                    runOpenView();
                     return;
                 }
                 if (entry.flyout === "calendar") toggleCalendarFlyout(btn);
                 else if (entry.flyout === "quick-settings") toggleQuickSettingsFlyout(btn);
+            };
+            btn.addEventListener("click", (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                runEntry();
             });
+            if (entry.openView) {
+                bindRailItemMenu(btn, {
+                    view: entry.openView,
+                    open: runEntry
+                });
+            }
             panel.append(btn);
         }
     };

@@ -259,6 +259,10 @@
         overflow: hidden;
     }
 
+    .env-shell-app-menu__start-apps[hidden] {
+        display: none !important;
+    }
+
     .env-shell-app-menu__start-heading {
         font: 600 0.72rem/1.2 ui-sans-serif, system-ui, sans-serif;
         letter-spacing: 0.04em;
