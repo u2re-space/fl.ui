@@ -2,8 +2,8 @@
  * FIND:hex-editor
  * WHY: Hex pairs live in this shadow. markdown-view `@scope` does not pierce it.
  * INVARIANT: only [0-9a-fA-F] and pair spaces; blur/save pads an odd nibble with 0.
- * INVARIANT: Latin1 overlay is a view of the same bytes — it must not replace hex SoT.
- * INVARIANT: HEX and Latin1 share 16-byte rows and 3ch cells; scroll is copied 1:1.
+ * INVARIANT: text preview is a view of the same bytes — it must not replace hex SoT.
+ * INVARIANT: HEX and text preview share row width/line height; scroll stays 1:1.
  * PERF: large buffers paint as chunk textareas; off-screen chunks use content-visibility.
  * INVARIANT: while a paint is in flight and the user has not edited, commitBytes is #srcBytes.
  */
@@ -11,33 +11,84 @@ import { ensureViewportTracking } from "@fest-lib/dom";
 import { createKeyboardScrollGuard, type KeyboardScrollGuard } from "../keyboard-scroll-guard";
 import { yieldToMain } from "../yield-main";
 import {
+    HEX_COLUMN_OPTIONS,
     HEX_PAINT_CHUNK_BYTES,
     HEX_PAINT_FIRST_BYTES,
     HEX_PAINT_SYNC_MAX_BYTES,
+    HEX_TEXT_ENCODINGS,
+    addressDigitsForLength,
     byteToRowDisplayIndex,
     bytesFromHex,
     bytesToHexRowsSlice,
-    bytesToLatin1RowsSlice,
+    bytesToTextRowsSlice,
     caretFromDigitIndex,
     compactHexDigits,
     countHexDigitsBefore,
     formatHexRows,
+    hexAddressRows,
+    hexColumnHeader,
     hexSelectionToByteRange,
+    normalizeHexColumns,
+    normalizeHexEncoding,
     padOddNibble,
-    sanitizeHexDraft
+    sanitizeHexDraft,
+    type HexTextEncoding
 } from "./hex";
 import { hexEditorShadowCss } from "./styles";
 
 export const HEX_EDITOR_TAG = "cw-hex-editor";
 
+const HEX_COLUMNS_LS_KEY = "cwsp:hex-columns";
+const HEX_ENCODING_LS_KEY = "cwsp:hex-encoding";
+
+const isCompactHexViewport = (): boolean => {
+    try {
+        return typeof matchMedia === "function" && matchMedia("(max-width: 640px), (pointer: coarse)").matches;
+    } catch {
+        return false;
+    }
+};
+const isWideHexViewport = (): boolean => {
+    try {
+        return typeof matchMedia === "function" ? matchMedia("(min-width: 720px)").matches : true;
+    } catch {
+        return true;
+    }
+};
+const defaultHexColumns = (): number => {
+    const fallback = isCompactHexViewport() ? 8 : 16;
+    try {
+        const raw = globalThis.localStorage?.getItem?.(HEX_COLUMNS_LS_KEY);
+        if (raw) return normalizeHexColumns(raw, fallback);
+    } catch {
+        /* private mode */
+    }
+    return fallback;
+};
+const defaultHexEncoding = (): HexTextEncoding => {
+    try {
+        const raw = globalThis.localStorage?.getItem?.(HEX_ENCODING_LS_KEY);
+        if (raw) return normalizeHexEncoding(raw);
+    } catch {
+        /* private mode */
+    }
+    return "auto";
+};
+
 export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTMLElement : (Object as any)) {
     #scroll: HTMLDivElement | null = null;
+    #addresses: HTMLPreElement | null = null;
+    #headColsInner: HTMLDivElement | null = null;
+    #columnsSelect: HTMLSelectElement | null = null;
+    #encodingSelect: HTMLSelectElement | null = null;
     #chunks: HTMLTextAreaElement[] = [];
+    #addressEls: HTMLElement[] = [];
     #latin1: HTMLPreElement | null = null;
     #toggle: HTMLButtonElement | null = null;
     #resize: ResizeObserver | null = null;
     #painting = false;
     #latin1Parts: string[] = [];
+    #latin1AlignedParts: boolean[] = [];
     #latin1Els: HTMLElement[] = [];
     #latin1OriginEnd = 0;
     #selFrom = -1;
@@ -49,6 +100,49 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     #loading = false;
     #paintGen = 0;
     #scrollGuard: KeyboardScrollGuard | null = null;
+    #columns = defaultHexColumns();
+    #encoding: HexTextEncoding = defaultHexEncoding();
+    #addrDigits = 6;
+    #addressRefreshRaf = 0;
+    #pendingScrollRestore: { top: number; left: number } | null = null;
+
+    get columns(): number {
+        return this.#columns;
+    }
+
+    set columns(raw: number) {
+        const next = normalizeHexColumns(raw, this.#columns);
+        if (next === this.#columns) return;
+        const scrollTop = this.#scroll?.scrollTop ?? 0;
+        const scrollLeft = this.#scroll?.scrollLeft ?? 0;
+        const bytes = this.bytes;
+        this.#columns = next;
+        try {
+            globalThis.localStorage?.setItem?.(HEX_COLUMNS_LS_KEY, String(next));
+        } catch {
+            /* private mode */
+        }
+        this.#syncControls();
+        this.#pendingScrollRestore = { top: scrollTop, left: scrollLeft };
+        void this.#paintHex(bytes);
+    }
+
+    get encoding(): HexTextEncoding {
+        return this.#encoding;
+    }
+
+    set encoding(raw: string) {
+        const next = normalizeHexEncoding(raw);
+        if (next === this.#encoding) return;
+        this.#encoding = next;
+        try {
+            globalThis.localStorage?.setItem?.(HEX_ENCODING_LS_KEY, next);
+        } catch {
+            /* private mode */
+        }
+        this.#syncControls();
+        this.#rerenderTextFromChunks();
+    }
 
     get value(): string {
         return this.#chunkHex();
@@ -95,6 +189,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.toggleAttribute("data-loading", false);
         this.removeAttribute("aria-busy");
         this.#ensureTree();
+        this.#addrDigits = 6;
         this.#replaceChunks([""]);
         this.#setLatin1Open(false);
         this.#resetLatin1();
@@ -108,6 +203,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             this.#scroll.scrollLeft = 0;
             this.#scrollGuard?.capture();
         }
+        this.#syncPanelsFromHex();
     }
 
     placeCaretAtStart(): void {
@@ -143,6 +239,10 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     disconnectedCallback(): void {
         this.#paintGen += 1;
         this.#scrollGuard?.unbind();
+        if (this.#addressRefreshRaf) {
+            cancelAnimationFrame(this.#addressRefreshRaf);
+            this.#addressRefreshRaf = 0;
+        }
         document.removeEventListener("selectionchange", this.#onHexSelection);
         this.#resize?.disconnect();
         this.#resize = null;
@@ -156,6 +256,18 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             });
         }
         this.#scrollGuard.bind();
+    }
+
+    #syncControls(): void {
+        if (this.#columnsSelect) this.#columnsSelect.value = String(this.#columns);
+        if (this.#encodingSelect) this.#encodingSelect.value = this.#encoding;
+        if (this.#toggle) {
+            const open = this.hasAttribute("data-latin1");
+            this.#toggle.setAttribute("aria-expanded", open ? "true" : "false");
+            this.#toggle.setAttribute("aria-pressed", open ? "true" : "false");
+            this.#toggle.title = open ? "Hide ASCII preview" : "Show ASCII preview";
+            this.#toggle.textContent = open ? "ASCII on" : "ASCII off";
+        }
     }
 
     #chunkHex(): string {
@@ -186,11 +298,12 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     #padLastChunk(): void {
         const ta = this.#chunks[this.#chunks.length - 1];
         if (!ta) return;
-        const next = formatHexRows(padOddNibble(compactHexDigits(ta.value)));
+        const next = formatHexRows(padOddNibble(compactHexDigits(ta.value)), this.#columns);
         if (next === ta.value) return;
         ta.value = next;
         this.#stampChunk(ta);
         this.#fitChunk(ta);
+        this.#refreshAddressChunks();
     }
 
     #stampChunk(ta: HTMLTextAreaElement): void {
@@ -206,10 +319,47 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         return n;
     }
 
+    #addressChunkText(startByte: number, byteCount: number): string {
+        return hexAddressRows(startByte, byteCount, this.#columns, this.#addrDigits);
+    }
+
+    #appendAddressChunk(startByte: number, byteCount: number): void {
+        if (!this.#addresses) return;
+        const span = document.createElement("span");
+        span.className = "cw-hex-editor__address-chunk";
+        span.textContent = this.#addressChunkText(startByte, byteCount);
+        this.#addresses.append(span);
+        this.#addressEls.push(span);
+    }
+
+    #refreshAddressChunks(): void {
+        if (!this.#addresses) return;
+        let offset = 0;
+        for (let i = 0; i < this.#chunks.length; i++) {
+            const ta = this.#chunks[i];
+            const bytes = Number(ta.dataset.bytes || 0) || (compactHexDigits(ta.value).length / 2) | 0;
+            const span = this.#addressEls[i];
+            if (span) span.textContent = this.#addressChunkText(offset, bytes);
+            offset += bytes;
+        }
+    }
+
+    #scheduleAddressRefresh(): void {
+        if (this.#addressRefreshRaf) return;
+        if (typeof requestAnimationFrame !== "function") {
+            this.#refreshAddressChunks();
+            return;
+        }
+        this.#addressRefreshRaf = requestAnimationFrame(() => {
+            this.#addressRefreshRaf = 0;
+            this.#refreshAddressChunks();
+        });
+    }
+
     #rewriteLive(ta = this.#activeChunk()): void {
         if (!ta || this.#painting) return;
         const digits = compactHexDigits(ta.value);
-        const next = formatHexRows(digits);
+        const next = formatHexRows(digits, this.#columns);
         if (next === ta.value) {
             this.#stampChunk(ta);
             this.#syncLatin1Sel();
@@ -225,6 +375,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.#fitChunk(ta);
         this.#dirty = true;
         this.#refreshLatin1Chunk(ta);
+        this.#scheduleAddressRefresh();
         this.#syncLatin1Sel();
     }
 
@@ -259,14 +410,16 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     #onBlur = (e: Event): void => {
         const ta = e.currentTarget instanceof HTMLTextAreaElement ? e.currentTarget : this.#activeChunk();
         if (!ta) return;
-        ta.value = formatHexRows(padOddNibble(compactHexDigits(ta.value)));
+        ta.value = formatHexRows(padOddNibble(compactHexDigits(ta.value)), this.#columns);
         this.#stampChunk(ta);
         this.#fitChunk(ta);
         this.#refreshLatin1Chunk(ta);
+        this.#refreshAddressChunks();
     };
 
     #resetLatin1(): void {
         this.#latin1Parts = [];
+        this.#latin1AlignedParts = [];
         this.#latin1Els = [];
         this.#latin1OriginEnd = 0;
         this.#selFrom = -1;
@@ -277,11 +430,12 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     #appendLatin1Slice(bytes: Uint8Array, start: number, end: number): void {
         if (end <= start || end <= this.#latin1OriginEnd) return;
         const lo = Math.max(start, this.#latin1OriginEnd);
-        const text = bytesToLatin1RowsSlice(bytes, lo, end);
-        this.#latin1Parts.push(text);
+        const decoded = bytesToTextRowsSlice(bytes, lo, end, this.#columns, this.#encoding);
+        this.#latin1Parts.push(decoded.text);
+        this.#latin1AlignedParts.push(decoded.aligned);
         this.#latin1OriginEnd = end;
         if (!this.#latin1 || !this.hasAttribute("data-latin1")) return;
-        const span = this.#latin1Span(text);
+        const span = this.#latin1Span(decoded.text);
         this.#latin1Els.push(span);
         this.#latin1.append(span);
         this.#alignPairHeight(this.#latin1Els.length - 1);
@@ -300,10 +454,33 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         if (idx < 0) return;
         if (idx >= this.#latin1Parts.length) return;
         const decoded = bytesFromHex(ta.value);
-        this.#latin1Parts[idx] = bytesToLatin1RowsSlice(decoded, 0, decoded.length);
+        const next = bytesToTextRowsSlice(decoded, 0, decoded.length, this.#columns, this.#encoding);
+        this.#latin1Parts[idx] = next.text;
+        this.#latin1AlignedParts[idx] = next.aligned;
         this.#selFrom = -1;
         this.#selTo = -1;
         this.#renderLatin1Plain();
+    }
+
+    #rerenderTextFromChunks(): void {
+        const scrollTop = this.#scroll?.scrollTop ?? 0;
+        this.#resetLatin1();
+        for (const ta of this.#chunks) {
+            const decoded = bytesFromHex(ta.value);
+            const next = bytesToTextRowsSlice(decoded, 0, decoded.length, this.#columns, this.#encoding);
+            this.#latin1Parts.push(next.text);
+            this.#latin1AlignedParts.push(next.aligned);
+            this.#latin1OriginEnd += decoded.length;
+        }
+        if (this.hasAttribute("data-latin1")) {
+            this.#renderLatin1Plain();
+        } else {
+            this.#latin1?.replaceChildren();
+            this.#latin1Els = [];
+        }
+        this.#syncLatin1Sel();
+        if (this.#scroll) this.#scroll.scrollTop = scrollTop;
+        this.#syncPanelsFromHex();
     }
 
     async #catchUpLatin1(): Promise<void> {
@@ -317,7 +494,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             if (next < end) await yieldToMain();
         }
         this.#alignPairHeights();
-        this.#syncScrollFromHex();
+        this.#syncPanelsFromHex();
     }
 
     #renderLatin1Plain(): void {
@@ -341,6 +518,13 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.#syncLatin1Sel();
     };
 
+    #clearLatin1Selection(): void {
+        if (this.#selFrom === -1 && this.#selTo === -1) return;
+        this.#selFrom = -1;
+        this.#selTo = -1;
+        this.#renderLatin1Plain();
+    }
+
     #syncLatin1Sel(): void {
         const ta = this.#activeChunk();
         const pre = this.#latin1;
@@ -348,17 +532,17 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         const start = ta.selectionStart ?? 0;
         const end = ta.selectionEnd ?? start;
         if (start === end) {
-            if (this.#selFrom !== -1) {
-                this.#selFrom = -1;
-                this.#selTo = -1;
-                this.#renderLatin1Plain();
-            }
+            this.#clearLatin1Selection();
+            return;
+        }
+        if (!this.#latin1AlignedParts.every(Boolean)) {
+            this.#clearLatin1Selection();
             return;
         }
         const local = hexSelectionToByteRange(ta.value, start, end);
         const base = this.#bytesBefore(ta);
-        const from = byteToRowDisplayIndex(base + local.from);
-        const to = byteToRowDisplayIndex(base + local.to);
+        const from = byteToRowDisplayIndex(base + local.from, this.#columns);
+        const to = byteToRowDisplayIndex(base + local.to, this.#columns);
         const total = this.#latin1Parts.reduce((n, part) => n + part.length, 0);
         const lo = Math.max(0, Math.min(from, total));
         const hi = Math.max(lo, Math.min(to, total));
@@ -395,24 +579,34 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
 
     #setLatin1Open(open: boolean): void {
         this.toggleAttribute("data-latin1", open);
-        if (this.#toggle) {
-            this.#toggle.setAttribute("aria-expanded", open ? "true" : "false");
-            this.#toggle.textContent = open ? "‹" : "›";
-            this.#toggle.title = open ? "Hide Latin1" : "Show Latin1";
-        }
+        this.#syncControls();
         if (open) {
             void this.#catchUpLatin1().then(() => {
+                this.#renderLatin1Plain();
                 this.#syncLatin1Sel();
                 this.#alignPairHeights();
-                this.#syncScrollFromHex();
+                this.#syncPanelsFromHex();
             });
         }
+        this.#syncPanelsFromHex();
     }
 
     #toggleLatin1 = (e: Event): void => {
         e.preventDefault();
         e.stopPropagation();
         this.#setLatin1Open(!this.hasAttribute("data-latin1"));
+    };
+
+    #onColumnsChange = (e: Event): void => {
+        const target = e.currentTarget as HTMLSelectElement | null;
+        if (!target) return;
+        this.columns = Number(target.value);
+    };
+
+    #onEncodingChange = (e: Event): void => {
+        const target = e.currentTarget as HTMLSelectElement | null;
+        if (!target) return;
+        this.encoding = target.value;
     };
 
     #fitChunk(ta: HTMLTextAreaElement): void {
@@ -423,19 +617,22 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     #fitAll = (): void => {
         for (const ta of this.#chunks) this.#fitChunk(ta);
         this.#alignPairHeights();
-        this.#syncScrollFromHex();
+        this.#syncPanelsFromHex();
     };
 
     #alignPairHeight(index: number): void {
         const ta = this.#chunks[index];
-        const lat = this.#latin1Els[index];
-        if (!ta || !lat) return;
+        if (!ta) return;
         const h = Math.max(ta.offsetHeight, 0);
-        if (h) lat.style.minHeight = `${h}px`;
+        if (!h) return;
+        const lat = this.#latin1Els[index];
+        if (lat) lat.style.minHeight = `${h}px`;
+        const addr = this.#addressEls[index];
+        if (addr) addr.style.minHeight = `${h}px`;
     }
 
     #alignPairHeights(): void {
-        const n = Math.min(this.#chunks.length, this.#latin1Els.length);
+        const n = Math.max(this.#chunks.length, this.#latin1Els.length, this.#addressEls.length);
         for (let i = 0; i < n; i++) this.#alignPairHeight(i);
     }
 
@@ -444,7 +641,33 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         to.scrollLeft = from.scrollLeft;
     }
 
+    #syncHeadScroll(): void {
+        const hex = this.#scroll;
+        if (!hex || !this.#headColsInner) return;
+        this.#headColsInner.style.transform = `translateX(${-hex.scrollLeft}px)`;
+    }
+
+    #syncAddressesScroll(): void {
+        const hex = this.#scroll;
+        const addr = this.#addresses;
+        if (!hex || !addr) return;
+        if (addr.scrollTop !== hex.scrollTop) addr.scrollTop = hex.scrollTop;
+    }
+
     #syncScrollFromHex(): void {
+        const hex = this.#scroll;
+        const lat = this.#latin1;
+        this.#syncAddressesScroll();
+        this.#syncHeadScroll();
+        if (!hex || !lat || !this.hasAttribute("data-latin1") || this.#syncingScroll) return;
+        this.#syncingScroll = true;
+        this.#copyScroll(hex, lat);
+        this.#syncingScroll = false;
+    }
+
+    #syncPanelsFromHex(): void {
+        this.#syncAddressesScroll();
+        this.#syncHeadScroll();
         const hex = this.#scroll;
         const lat = this.#latin1;
         if (!hex || !lat || !this.hasAttribute("data-latin1") || this.#syncingScroll) return;
@@ -454,17 +677,18 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     }
 
     #onHexScroll = (): void => {
-        if (this.#syncingScroll || !this.hasAttribute("data-latin1") || !this.#latin1 || !this.#scroll) return;
-        this.#syncingScroll = true;
-        this.#copyScroll(this.#scroll, this.#latin1);
-        this.#syncingScroll = false;
+        this.#syncPanelsFromHex();
     };
 
     #onLatin1Scroll = (): void => {
-        if (this.#syncingScroll || !this.#scroll || !this.#latin1) return;
+        const hex = this.#scroll;
+        const lat = this.#latin1;
+        if (this.#syncingScroll || !hex || !lat) return;
         this.#syncingScroll = true;
-        this.#copyScroll(this.#latin1, this.#scroll);
+        hex.scrollTop = lat.scrollTop;
+        if (hex.scrollLeft !== lat.scrollLeft) hex.scrollLeft = lat.scrollLeft;
         this.#syncingScroll = false;
+        this.#syncPanelsFromHex();
     };
 
     #bindChunk(ta: HTMLTextAreaElement): void {
@@ -493,26 +717,38 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         ta.addEventListener("pointerup", () => this.#syncLatin1Sel());
     }
 
-    #addChunk(text: string): HTMLTextAreaElement {
+    #addChunk(text: string, startByte = 0): HTMLTextAreaElement {
         const ta = document.createElement("textarea");
         this.#bindChunk(ta);
         ta.value = text;
         this.#stampChunk(ta);
         this.#scroll?.append(ta);
         this.#chunks.push(ta);
+        const byteCount = Number(ta.dataset.bytes || 0) || 0;
+        this.#appendAddressChunk(startByte, byteCount);
         this.#fitChunk(ta);
         return ta;
     }
 
     #clearChunks(): void {
         if (this.#scroll) this.#scroll.replaceChildren();
+        if (this.#addresses) this.#addresses.replaceChildren();
         this.#chunks = [];
+        this.#addressEls = [];
+        if (this.#addressRefreshRaf) {
+            cancelAnimationFrame(this.#addressRefreshRaf);
+            this.#addressRefreshRaf = 0;
+        }
     }
 
     #replaceChunks(texts: string[]): void {
         this.#clearChunks();
         const parts = texts.length ? texts : [""];
-        for (const text of parts) this.#addChunk(text);
+        let start = 0;
+        for (const text of parts) {
+            const ta = this.#addChunk(text, start);
+            start += Number(ta.dataset.bytes || 0) || 0;
+        }
     }
 
     async #paintHex(bytes: Uint8Array): Promise<void> {
@@ -521,24 +757,29 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.#loading = true;
         this.toggleAttribute("data-loading", true);
         this.setAttribute("aria-busy", "true");
+        this.#addrDigits = addressDigitsForLength(bytes.length);
+        if (this.#headColsInner) this.#headColsInner.textContent = hexColumnHeader(this.#columns);
         this.#resetLatin1();
         this.#paintedOriginEnd = 0;
         this.#clearChunks();
 
         if (!bytes.length) {
-            this.#addChunk("");
+            this.#addChunk("", 0);
             this.#finishPaint(gen);
             return;
         }
 
+        const cols = this.#columns;
+        const firstTarget = Math.max(cols, Math.floor(HEX_PAINT_FIRST_BYTES / cols) * cols);
+        const chunkTarget = Math.max(cols, Math.floor(HEX_PAINT_CHUNK_BYTES / cols) * cols);
         const syncAll = bytes.length <= HEX_PAINT_SYNC_MAX_BYTES;
         const paintSlice = (start: number, end: number): void => {
-            this.#addChunk(bytesToHexRowsSlice(bytes, start, end));
+            this.#addChunk(bytesToHexRowsSlice(bytes, start, end, cols), start);
             this.#paintedOriginEnd = end;
             if (this.hasAttribute("data-latin1")) this.#appendLatin1Slice(bytes, start, end);
         };
 
-        const first = syncAll ? bytes.length : Math.min(HEX_PAINT_FIRST_BYTES, bytes.length);
+        const first = syncAll ? bytes.length : Math.min(bytes.length, firstTarget);
         paintSlice(0, first);
         if (syncAll) {
             this.#finishPaint(gen);
@@ -549,7 +790,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         while (i < bytes.length) {
             await yieldToMain();
             if (gen !== this.#paintGen) return;
-            const end = Math.min(i + HEX_PAINT_CHUNK_BYTES, bytes.length);
+            const end = Math.min(i + chunkTarget, bytes.length);
             paintSlice(i, end);
             i = end;
         }
@@ -562,6 +803,15 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.toggleAttribute("data-loading", false);
         this.removeAttribute("aria-busy");
         this.#fitAll();
+        const pending = this.#pendingScrollRestore;
+        if (pending) {
+            this.#pendingScrollRestore = null;
+            if (this.#scroll) {
+                this.#scroll.scrollTop = pending.top;
+                this.#scroll.scrollLeft = pending.left;
+            }
+            this.#syncPanelsFromHex();
+        }
     }
 
     #ensureTree(): HTMLTextAreaElement {
@@ -575,32 +825,99 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             this.#scrollGuard = null;
             const style = document.createElement("style");
             style.textContent = hexEditorShadowCss();
+
             const wrap = document.createElement("div");
             wrap.className = "cw-hex-editor__wrap";
+
+            const head = document.createElement("div");
+            head.className = "cw-hex-editor__head";
+            const headAddr = document.createElement("div");
+            headAddr.className = "cw-hex-editor__head-addr";
+            headAddr.textContent = "OFFSET";
+            const headCols = document.createElement("div");
+            headCols.className = "cw-hex-editor__head-cols";
+            const headColsInner = document.createElement("div");
+            headColsInner.className = "cw-hex-editor__head-cols-inner";
+            headColsInner.textContent = hexColumnHeader(this.#columns);
+            headCols.append(headColsInner);
+            const headAscii = document.createElement("div");
+            headAscii.className = "cw-hex-editor__head-ascii";
+            headAscii.textContent = "ASCII";
+            head.append(headAddr, headCols, headAscii);
+
+            const addresses = document.createElement("pre");
+            addresses.className = "cw-hex-editor__addresses";
+            addresses.setAttribute("aria-hidden", "true");
+
             const scroll = document.createElement("div");
             scroll.className = "cw-hex-editor__scroll";
             scroll.setAttribute("data-ime-scroll-guard", "");
             const latin1 = document.createElement("pre");
             latin1.className = "cw-hex-editor__latin1";
             latin1.setAttribute("data-ime-scroll-guard", "");
-            latin1.setAttribute("aria-label", "Latin1 preview");
-            wrap.append(scroll, latin1);
+            latin1.setAttribute("aria-label", "Text preview");
             scroll.addEventListener("scroll", this.#onHexScroll, { passive: true });
             latin1.addEventListener("scroll", this.#onLatin1Scroll, { passive: true });
+
+            const bar = document.createElement("div");
+            bar.className = "cw-hex-editor__bar";
+            const colsLabel = document.createElement("label");
+            colsLabel.className = "cw-hex-editor__ctl";
+            colsLabel.textContent = "Columns ";
+            const colsSelect = document.createElement("select");
+            colsSelect.setAttribute("data-hex-columns", "");
+            colsSelect.setAttribute("aria-label", "Hex columns per row");
+            for (const value of HEX_COLUMN_OPTIONS) {
+                const opt = document.createElement("option");
+                opt.value = String(value);
+                opt.textContent = String(value);
+                colsSelect.append(opt);
+            }
+            colsSelect.value = String(this.#columns);
+            colsSelect.addEventListener("change", this.#onColumnsChange);
+            colsLabel.append(colsSelect);
+
+            const encLabel = document.createElement("label");
+            encLabel.className = "cw-hex-editor__ctl";
+            encLabel.textContent = "Encoding ";
+            const encSelect = document.createElement("select");
+            encSelect.setAttribute("data-hex-encoding", "");
+            encSelect.setAttribute("aria-label", "Hex text encoding");
+            for (const [value, label] of HEX_TEXT_ENCODINGS) {
+                const opt = document.createElement("option");
+                opt.value = value;
+                opt.textContent = label;
+                encSelect.append(opt);
+            }
+            encSelect.value = this.#encoding;
+            encSelect.addEventListener("change", this.#onEncodingChange);
+            encLabel.append(encSelect);
+
             const toggle = document.createElement("button");
             toggle.type = "button";
             toggle.className = "cw-hex-editor__toggle";
             toggle.setAttribute("aria-expanded", "false");
-            toggle.setAttribute("aria-label", "Latin1 preview");
-            toggle.title = "Show Latin1";
-            toggle.textContent = "›";
+            toggle.setAttribute("aria-label", "ASCII preview");
+            toggle.title = "Show ASCII preview";
+            toggle.textContent = "ASCII off";
             toggle.addEventListener("click", this.#toggleLatin1);
-            shadow.replaceChildren(style, wrap, toggle);
+
+            bar.append(colsLabel, encLabel, toggle);
+            wrap.append(head, addresses, scroll, latin1, bar);
+            shadow.replaceChildren(style, wrap);
+
+            this.#addresses = addresses;
+            this.#headColsInner = headColsInner;
             this.#scroll = scroll;
             this.#latin1 = latin1;
             this.#toggle = toggle;
+            this.#columnsSelect = colsSelect;
+            this.#encodingSelect = encSelect;
             this.#chunks = [];
-            this.#addChunk("");
+            this.#addressEls = [];
+            if (isWideHexViewport()) this.setAttribute("data-latin1", "");
+            this.#syncControls();
+            this.#addChunk("", 0);
             if (typeof ResizeObserver === "function") {
                 this.#resize = new ResizeObserver(this.#fitAll);
                 this.#resize.observe(scroll);

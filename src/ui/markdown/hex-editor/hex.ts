@@ -24,8 +24,28 @@ export const formatHexPairs = (compact: string): string => {
     return parts.join(" ");
 };
 
-/** WHY: one HEX row = one Latin1 row — same line count, same scroll. */
+/** WHY: one HEX row = one text row — same line count, same scroll. */
 export const HEX_ROW_BYTES = 16;
+export const HEX_COLUMN_OPTIONS = [8, 12, 16, 24, 28, 32] as const;
+export type HexColumns = (typeof HEX_COLUMN_OPTIONS)[number];
+export type HexTextEncoding = "auto" | "utf-8" | "latin1" | "windows-1251";
+export const HEX_TEXT_ENCODINGS: ReadonlyArray<[HexTextEncoding, string]> = [
+    ["auto", "Auto (UTF-8)"],
+    ["utf-8", "UTF-8"],
+    ["latin1", "Latin-1 / ASCII"],
+    ["windows-1251", "Windows-1251"]
+];
+export const normalizeHexColumns = (raw: unknown, fallback: number = HEX_ROW_BYTES): number => {
+    const n = Math.round(Number(raw));
+    return (HEX_COLUMN_OPTIONS as readonly number[]).includes(n) ? n : fallback;
+};
+export const normalizeHexEncoding = (raw: unknown): HexTextEncoding => {
+    const v = String(raw ?? "").trim().toLowerCase();
+    if (v === "utf-8" || v === "utf8") return "utf-8";
+    if (v === "latin1" || v === "latin-1" || v === "ascii") return "latin1";
+    if (v === "windows-1251" || v === "cp1251" || v === "win1251") return "windows-1251";
+    return "auto";
+};
 /** WHY: `AA ` and one Latin1 glyph + pad share 3ch so scrollLeft is a mirror. */
 export const HEX_CELL_CHARS = 3;
 
@@ -43,9 +63,96 @@ export const formatHexRows = (compact: string, width = HEX_ROW_BYTES): string =>
 };
 
 /** Map a byte index onto the Latin1/HEX row string (cells + row newlines). */
-export const byteToRowDisplayIndex = (byte: number): number => {
+export const byteToRowDisplayIndex = (byte: number, width: number = HEX_ROW_BYTES): number => {
     const n = Math.max(0, byte);
-    return n * HEX_CELL_CHARS + Math.floor(n / HEX_ROW_BYTES);
+    const cols = Math.max(1, Math.floor(Number(width) || HEX_ROW_BYTES));
+    return n * HEX_CELL_CHARS + Math.floor(n / cols);
+};
+
+export const hexColumnHeader = (width: number = HEX_ROW_BYTES): string => {
+    const cols = Math.max(1, Math.floor(Number(width) || HEX_ROW_BYTES));
+    const digits = Math.max(2, (cols - 1).toString(16).length);
+    const parts: string[] = [];
+    for (let i = 0; i < cols; i++) {
+        parts.push(i.toString(16).toUpperCase().padStart(digits, "0") + " ");
+    }
+    return parts.join("");
+};
+
+export const addressDigitsForLength = (length: number): number => {
+    const max = Math.max(0, (Number(length) || 0) - 1);
+    return Math.max(4, max.toString(16).length);
+};
+
+export const hexAddressRows = (
+    startByte: number,
+    byteCount: number,
+    width: number,
+    digits = 6
+): string => {
+    const cols = Math.max(1, Math.floor(Number(width) || HEX_ROW_BYTES));
+    const rows = Math.ceil(Math.max(0, byteCount) / cols);
+    if (rows <= 0) return "";
+    const lines: string[] = [];
+    for (let r = 0; r < rows; r++) {
+        lines.push((startByte + r * cols).toString(16).toUpperCase().padStart(digits, "0"));
+    }
+    return lines.join("\n");
+};
+
+const isAsciiOnly = (bytes: Uint8Array, start: number, end: number): boolean => {
+    for (let i = start; i < end; i++) if (bytes[i] >= 0x80) return false;
+    return true;
+};
+
+const cleanDisplayChar = (ch: string): string => {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code === 9 || code === 10 || code === 13 || code < 32 || code === 127) return "·";
+    return ch;
+};
+
+const encodedByteLength = (ch: string, encoding: HexTextEncoding): number => {
+    if (encoding !== "utf-8") return 1;
+    const code = ch.codePointAt(0) ?? 0;
+    if (code <= 0x7f) return 1;
+    if (code <= 0x7ff) return 2;
+    if (code <= 0xffff) return 3;
+    return 4;
+};
+
+export const bytesToTextRowsSlice = (
+    bytes: Uint8Array,
+    start: number,
+    end: number,
+    width: number,
+    encoding: HexTextEncoding = "auto"
+): { text: string; aligned: boolean } => {
+    const lo = Math.max(0, start | 0);
+    const hi = Math.min(bytes.length, end | 0);
+    const cols = Math.max(1, Math.floor(Number(width) || HEX_ROW_BYTES));
+    if (hi <= lo) return { text: "", aligned: true };
+    const auto = encoding === "auto";
+    const useLatin1 =
+        encoding === "latin1" ||
+        (auto && (isAsciiOnly(bytes, lo, hi) || !bytesAreUtf8Text(bytes.subarray(lo, hi))));
+    if (useLatin1) {
+        return { text: bytesToLatin1RowsSlice(bytes, lo, hi, cols), aligned: true };
+    }
+    const enc = encoding === "windows-1251" ? "windows-1251" : "utf-8";
+    const rows = Math.ceil((hi - lo) / cols);
+    const lines: string[] = new Array(rows).fill("");
+    try {
+        const text = new TextDecoder(enc, { fatal: false }).decode(bytes.subarray(lo, hi));
+        let bytePos = lo;
+        for (const rawChar of Array.from(text)) {
+            const row = Math.min(rows - 1, Math.max(0, Math.floor((bytePos - lo) / cols)));
+            lines[row] += cleanDisplayChar(rawChar);
+            bytePos += encodedByteLength(rawChar, enc);
+        }
+    } catch {
+        return { text: bytesToLatin1RowsSlice(bytes, lo, hi, cols), aligned: true };
+    }
+    return { text: lines.join("\n"), aligned: false };
 };
 
 export const countHexDigitsBefore = (text: string, index: number): number =>
@@ -213,6 +320,105 @@ export const latin1ToBytes = (text: string): Uint8Array => {
     const out = new Uint8Array(raw.length);
     for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i) & 0xff;
     return out;
+};
+
+let cp1251EncodeMap: Map<string, number> | null = null;
+const getCp1251EncodeMap = (): Map<string, number> => {
+    if (cp1251EncodeMap) return cp1251EncodeMap;
+    const map = new Map<string, number>();
+    try {
+        const dec = new TextDecoder("windows-1251", { fatal: false });
+        for (let b = 0; b < 256; b++) {
+            const ch = dec.decode(Uint8Array.of(b));
+            if (ch && ch !== "\uFFFD" && !map.has(ch)) map.set(ch, b);
+        }
+    } catch {
+        /* fallback below */
+    }
+    if (!map.size) {
+        for (let b = 0x20; b < 0x7f; b++) map.set(String.fromCharCode(b), b);
+        for (let i = 0; i < 64; i++) map.set(String.fromCharCode(0x0410 + i), 0xc0 + i);
+    }
+    cp1251EncodeMap = map;
+    return map;
+};
+
+const looksLikeWindows1251 = (bytes: Uint8Array): boolean => {
+    let high = 0;
+    let cyr = 0;
+    const n = Math.min(bytes.length, 8192);
+    for (let i = 0; i < n; i++) {
+        const b = bytes[i];
+        if (b >= 0x80) high++;
+        if (b >= 0xc0) cyr++;
+    }
+    return high > 0 && cyr / Math.max(1, high) >= 0.35;
+};
+
+/** Decode bytes for the text editor / hex text panel with Auto / UTF-8 / Latin-1 / Windows-1251. */
+export const decodeBytesWithEncoding = (
+    bytes: Uint8Array,
+    encoding: HexTextEncoding = "auto"
+): string => {
+    if (!bytes.length) return "";
+    const mode = normalizeHexEncoding(encoding);
+    if (mode === "latin1") {
+        try {
+            return new TextDecoder("latin1").decode(bytes);
+        } catch {
+            return bytesToLatin1Slice(bytes, 0, bytes.length);
+        }
+    }
+    if (mode === "windows-1251") {
+        try {
+            return new TextDecoder("windows-1251").decode(bytes);
+        } catch {
+            return bytesToLatin1Slice(bytes, 0, bytes.length);
+        }
+    }
+    if (mode === "utf-8") {
+        try {
+            return new TextDecoder("utf-8").decode(bytes);
+        } catch {
+            return bytesToLatin1Slice(bytes, 0, bytes.length);
+        }
+    }
+    if (bytesAreUtf8Text(bytes)) {
+        return new TextDecoder("utf-8").decode(bytes);
+    }
+    if (looksLikeWindows1251(bytes)) {
+        try {
+            return new TextDecoder("windows-1251").decode(bytes);
+        } catch {
+            /* fallback latin1 */
+        }
+    }
+    try {
+        return new TextDecoder("latin1").decode(bytes);
+    } catch {
+        return bytesToLatin1Slice(bytes, 0, bytes.length);
+    }
+};
+
+/** Encode text for save/hex from the text editor. Auto = UTF-8. */
+export const encodeTextWithEncoding = (
+    text: string,
+    encoding: HexTextEncoding = "auto"
+): Uint8Array => {
+    const raw = String(text ?? "");
+    const mode = normalizeHexEncoding(encoding);
+    if (mode === "latin1") return latin1ToBytes(raw);
+    if (mode === "windows-1251") {
+        const map = getCp1251EncodeMap();
+        const out = new Uint8Array(raw.length);
+        let n = 0;
+        for (const ch of raw) {
+            const code = map.get(ch);
+            out[n++] = typeof code === "number" ? code : 0x3f;
+        }
+        return out.slice(0, n);
+    }
+    return new TextEncoder().encode(raw);
 };
 
 export const bytesFromHex = (raw: string): Uint8Array => {

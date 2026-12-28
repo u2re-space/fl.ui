@@ -10,7 +10,10 @@ export {
     HEX_PAINT_FIRST_BYTES,
     HEX_PAINT_SYNC_MAX_BYTES,
     HEX_CELL_CHARS,
+    HEX_COLUMN_OPTIONS,
     HEX_ROW_BYTES,
+    HEX_TEXT_ENCODINGS,
+    addressDigitsForLength,
     byteToRowDisplayIndex,
     bytesAreUtf8Text,
     bytesFromHex,
@@ -21,12 +24,21 @@ export {
     bytesToLatin1,
     bytesToLatin1RowsSlice,
     bytesToLatin1Slice,
+    bytesToTextRowsSlice,
+    decodeBytesWithEncoding,
+    encodeTextWithEncoding,
+    hexAddressRows,
+    hexColumnHeader,
+    normalizeHexColumns,
+    normalizeHexEncoding,
     latin1ToBytes,
     compactHexDigits,
     formatHexPairs,
     formatHexRows,
     hexSelectionToByteRange,
     padOddNibble,
-    sanitizeHexDraft
+    sanitizeHexDraft,
+    type HexColumns,
+    type HexTextEncoding
 } from "./hex";
 export { HEX_EDITOR_SHADOW_CSS, hexEditorShadowCss } from "./styles";

@@ -12,8 +12,11 @@ import {
     HEX_PAINT_CHUNK_BYTES,
     HEX_PAINT_FIRST_BYTES,
     HEX_PAINT_SYNC_MAX_BYTES,
+    HEX_TEXT_ENCODINGS,
     bytesToLatin1,
-    bytesToLatin1Slice
+    bytesToLatin1Slice,
+    normalizeHexEncoding,
+    type HexTextEncoding
 } from "../hex-editor/hex";
 import { attachCodeHighlight, languageFromFilename } from "../highlight";
 import { createKeyboardScrollGuard, type KeyboardScrollGuard } from "../keyboard-scroll-guard";
@@ -21,6 +24,17 @@ import { yieldToMain } from "../yield-main";
 import { rawEditorShadowCss } from "./styles";
 
 const RAW_HIGHLIGHT_MAX_CHARS = 48_000;
+const RAW_ENCODING_LS_KEY = "cwsp:text-encoding";
+
+const defaultRawEncoding = (): HexTextEncoding => {
+    try {
+        const raw = globalThis.localStorage?.getItem?.(RAW_ENCODING_LS_KEY);
+        if (raw) return normalizeHexEncoding(raw);
+    } catch {
+        /* private mode */
+    }
+    return "auto";
+};
 
 const isNativeCapacitorHost = (): boolean => {
     try {
@@ -51,6 +65,47 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     #loading = false;
     #paintGen = 0;
     #scrollGuard: KeyboardScrollGuard | null = null;
+    #encodingSelect: HTMLSelectElement | null = null;
+    #encoding: HexTextEncoding = defaultRawEncoding();
+
+    get encoding(): HexTextEncoding {
+        return this.#encoding;
+    }
+
+    set encoding(raw: string) {
+        this.setEncoding(raw, true);
+    }
+
+    setEncoding(raw: string, emit = false): void {
+        const next = normalizeHexEncoding(raw);
+        this.#encoding = next;
+        this.setAttribute("data-encoding", next);
+        if (this.#encodingSelect) this.#encodingSelect.value = next;
+        try {
+            globalThis.localStorage?.setItem?.(RAW_ENCODING_LS_KEY, next);
+        } catch {
+            /* private mode */
+        }
+        if (emit) {
+            try {
+                this.dispatchEvent(
+                    new CustomEvent("cwsp-raw-encoding-change", {
+                        detail: { encoding: next },
+                        bubbles: true,
+                        composed: true
+                    })
+                );
+            } catch {
+                /* ignore */
+            }
+        }
+    }
+
+    #onEncodingChange = (e: Event): void => {
+        const target = e.currentTarget as HTMLSelectElement | null;
+        if (!target) return;
+        this.setEncoding(target.value, true);
+    };
 
     get value(): string {
         if (!this.#dirty) {
@@ -490,10 +545,31 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             code.addEventListener("input", this.#onRawInput);
             pre.appendChild(code);
             scroll.appendChild(pre);
-            shadow.replaceChildren(style, scroll);
+
+            const bar = document.createElement("div");
+            bar.className = "cw-raw-editor__bar";
+            const label = document.createElement("label");
+            label.textContent = "Encoding ";
+            const select = document.createElement("select");
+            select.setAttribute("data-raw-encoding", "");
+            select.setAttribute("aria-label", "Text encoding");
+            for (const [value, text] of HEX_TEXT_ENCODINGS) {
+                const opt = document.createElement("option");
+                opt.value = value;
+                opt.textContent = text;
+                select.append(opt);
+            }
+            select.value = this.#encoding;
+            select.addEventListener("change", this.#onEncodingChange);
+            label.append(select);
+            bar.append(label);
+
+            shadow.replaceChildren(style, scroll, bar);
             this.#scroll = scroll;
             this.#pre = pre;
             this.#code = code;
+            this.#encodingSelect = select;
+            this.setEncoding(this.#encoding, false);
         }
         return this.#code;
     }

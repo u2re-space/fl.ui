@@ -9,6 +9,7 @@
 export const RAW_EDITOR_SHADOW_CSS = `
 :host {
     display: block;
+    position: relative;
     box-sizing: border-box;
     width: 100%;
     height: 100%;
@@ -275,6 +276,42 @@ export const RAW_EDITOR_SHADOW_CSS = `
 .code-highlight-inplace .hljs-deletion {
     color: light-dark(#cf222e, #ffa198);
 }
+.cw-raw-editor__bar {
+    position: absolute;
+    right: 0.5rem;
+    bottom: 0.4rem;
+    z-index: 6;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    box-sizing: border-box;
+    padding: 0.15rem 0.25rem;
+    border: 1px solid rgba(128, 128, 128, 0.3);
+    border-radius: 0.45rem;
+    background: rgba(128, 128, 128, 0.16);
+    color: var(--view-fg, inherit);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 0.68rem;
+    line-height: 1.2;
+    pointer-events: auto;
+}
+.cw-raw-editor__bar label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    white-space: nowrap;
+}
+.cw-raw-editor__bar select {
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 1px solid rgba(128, 128, 128, 0.35);
+    border-radius: 0.3rem;
+    padding: 0.05rem 0.2rem;
+    min-height: 1.4rem;
+    max-width: 8rem;
+}
+
 @media print {
     .code-highlight-overlay { display: none !important; }
     .cw-raw-editor__source {
@@ -584,6 +621,42 @@ export const RAW_EDITOR_CAPACITOR_CSS = `
 :host-context([data-theme="light"]) .hljs-deletion {
     color: #cf222e;
 }
+.cw-raw-editor__bar {
+    position: absolute;
+    right: 0.5rem;
+    bottom: 0.4rem;
+    z-index: 6;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    box-sizing: border-box;
+    padding: 0.15rem 0.25rem;
+    border: 1px solid rgba(128, 128, 128, 0.3);
+    border-radius: 0.45rem;
+    background: rgba(128, 128, 128, 0.16);
+    color: var(--view-fg, inherit);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 0.68rem;
+    line-height: 1.2;
+    pointer-events: auto;
+}
+.cw-raw-editor__bar label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    white-space: nowrap;
+}
+.cw-raw-editor__bar select {
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 1px solid rgba(128, 128, 128, 0.35);
+    border-radius: 0.3rem;
+    padding: 0.05rem 0.2rem;
+    min-height: 1.4rem;
+    max-width: 8rem;
+}
+
 @media print {
     .code-highlight-overlay { display: none !important; }
     .cw-raw-editor__source {
