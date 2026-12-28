@@ -1,6 +1,7 @@
 /**
  * WHY: Lightweight floating window chrome: {@link fest/object} drives bounds; pointer-driven drag / resize.
- * Mobile (`max-width: 640px`): split/maximized tiling via `demoRole`; desktop adds maximize/minimize/close.
+ * Mobile (narrow OR coarse/no-hover touch, any orientation): maximized full-bleed tiling;
+ * desktop (wide + fine pointer) adds maximize/minimize/close.
  *
  * NOTE: Not a `cw-shell-*` host — **no overlay layer**. Menus, dialogs, and `slot="overlay"` nodes from
  * code running inside the frame must mount under the **parent** shell's `[data-shell-overlays]`
@@ -46,6 +47,12 @@ export type WindowChromeModel = {
 const dragMin = Object.freeze({ w: 360, h: 240 });
 const deskInset = 8;
 
+/**
+ * Keep window chrome in lockstep with environment chrome (`data-chrome-layout`):
+ * landscape phones exceed 640px but still need mobile-max full-bleed windows.
+ */
+const MOBILE_WINDOW_MQ = "(max-width: 640px), (pointer: coarse), (hover: none)";
+
 /** When mounted under `.env-shell-root`, add this boost so windows stack above the home layer. */
 function readEnvWindowZBoost(host: HTMLElement | null | undefined): number {
     const shell = host?.closest?.(".env-shell-root");
@@ -90,7 +97,7 @@ export function createChromeModel(
     } catch {
         /* non-browser */
     }
-    const mq = matchMedia("(max-width: 640px)");
+    const mq = matchMedia(MOBILE_WINDOW_MQ);
     return {
         demoRole,
         title,

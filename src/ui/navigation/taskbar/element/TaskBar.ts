@@ -113,7 +113,10 @@ function isMobileChrome(): boolean {
     const chrome = document.querySelector(".env-shell-chrome");
     if (chrome instanceof HTMLElement && chrome.hasAttribute("data-desktop")) return false;
     if (chrome instanceof HTMLElement && chrome.dataset.chromeLayout === "mobile") return true;
-    return typeof matchMedia === "function" && matchMedia("(max-width: 640px)").matches;
+    return (
+        typeof matchMedia === "function" &&
+        matchMedia("(max-width: 640px), (pointer: coarse), (hover: none)").matches
+    );
 }
 
 /** True when a managed sub-app window (explorer, settings, …) is visible on the desktop. */
