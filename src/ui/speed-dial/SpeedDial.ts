@@ -2880,7 +2880,7 @@ export function createCtxMenu(makeView?: any) {
                         action: () => {},
                         children: [
                             toLeaf(createMenuEntryForAction(resolveItemAction(item) || "open-view", item, "Run action", getSpeedDialViewOpener() || makeView)),
-                            ...(getSpeedDialMeta(item.id)?.href ? [
+                            ...(getSpeedDialMeta(item.id)?.href || getSpeedDialMeta(item.id)?.view ? [
                                 toLeaf(createMenuEntryForAction("open-link", item, "Open link", getSpeedDialViewOpener() || makeView)),
                                 {
                                     id: "open-in-app",
