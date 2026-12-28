@@ -16,6 +16,7 @@ import {
     bytesToLatin1Slice
 } from "../hex-editor/hex";
 import { attachCodeHighlight, languageFromFilename } from "../highlight";
+import { createKeyboardScrollGuard, type KeyboardScrollGuard } from "../keyboard-scroll-guard";
 import { yieldToMain } from "../yield-main";
 import { rawEditorShadowCss } from "./styles";
 
@@ -49,6 +50,7 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     #dirty = false;
     #loading = false;
     #paintGen = 0;
+    #scrollGuard: KeyboardScrollGuard | null = null;
 
     get value(): string {
         if (!this.#dirty) {
@@ -98,6 +100,7 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         if (this.#scroll) {
             this.#scroll.scrollTop = 0;
             this.#scroll.scrollLeft = 0;
+            this.#scrollGuard?.capture();
         }
         try {
             this.highlight("markdown");
@@ -143,17 +146,29 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.#ensureTree();
         this.#bindEmptyFocus();
         this.#bindNewlines();
+        this.#bindScrollGuard();
         if (isNativeCapacitorHost()) this.#bindKeyboardPad();
     }
 
     disconnectedCallback(): void {
         this.#paintGen += 1;
+        this.#scrollGuard?.unbind();
         this.#unsubScreen?.();
         this.#unsubScreen = null;
         this.#unsubEmpty?.();
         this.#unsubEmpty = null;
         this.#unsubNewlines?.();
         this.#unsubNewlines = null;
+    }
+
+    #bindScrollGuard(): void {
+        if (!this.#scrollGuard) {
+            this.#scrollGuard = createKeyboardScrollGuard({
+                getElements: () => (this.#scroll ? [this.#scroll] : []),
+                isActive: () => this.hasFocus()
+            });
+        }
+        this.#scrollGuard.bind();
     }
 
     /* WHY: Android WebView often skips insertParagraph; HTML also eats a trailing LF. */
@@ -319,6 +334,7 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         if (this.#scroll) {
             this.#scroll.scrollTop = 0;
             this.#scroll.scrollLeft = 0;
+            this.#scrollGuard?.capture();
         }
     }
 
@@ -453,12 +469,15 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
 
         const shadow = this.shadowRoot ?? this.attachShadow({ mode: "open" });
         if (!this.#code || !shadow.contains(this.#code)) {
+            this.#scrollGuard?.unbind();
+            this.#scrollGuard = null;
             const native = isNativeCapacitorHost();
             this.toggleAttribute("data-capacitor", native);
             const style = document.createElement("style");
             style.textContent = rawEditorShadowCss(native);
             const scroll = document.createElement("div");
             scroll.className = "cw-raw-editor__scroll";
+            scroll.setAttribute("data-ime-scroll-guard", "");
             const pre = document.createElement("pre");
             pre.className = "cw-raw-editor__pre markdown-viewer-raw";
             const code = document.createElement("code");

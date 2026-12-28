@@ -8,6 +8,7 @@
  * INVARIANT: while a paint is in flight and the user has not edited, commitBytes is #srcBytes.
  */
 import { ensureViewportTracking } from "@fest-lib/dom";
+import { createKeyboardScrollGuard, type KeyboardScrollGuard } from "../keyboard-scroll-guard";
 import { yieldToMain } from "../yield-main";
 import {
     HEX_PAINT_CHUNK_BYTES,
@@ -47,6 +48,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     #dirty = false;
     #loading = false;
     #paintGen = 0;
+    #scrollGuard: KeyboardScrollGuard | null = null;
 
     get value(): string {
         return this.#chunkHex();
@@ -104,6 +106,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         if (this.#scroll) {
             this.#scroll.scrollTop = 0;
             this.#scroll.scrollLeft = 0;
+            this.#scrollGuard?.capture();
         }
     }
 
@@ -133,14 +136,26 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             /* Viewport optional */
         }
         this.#ensureTree();
+        this.#bindScrollGuard();
         document.addEventListener("selectionchange", this.#onHexSelection);
     }
 
     disconnectedCallback(): void {
         this.#paintGen += 1;
+        this.#scrollGuard?.unbind();
         document.removeEventListener("selectionchange", this.#onHexSelection);
         this.#resize?.disconnect();
         this.#resize = null;
+    }
+
+    #bindScrollGuard(): void {
+        if (!this.#scrollGuard) {
+            this.#scrollGuard = createKeyboardScrollGuard({
+                getElements: () => [this.#scroll, this.#latin1].filter((el): el is HTMLElement => el instanceof HTMLElement),
+                isActive: () => this.hasFocus()
+            });
+        }
+        this.#scrollGuard.bind();
     }
 
     #chunkHex(): string {
@@ -556,14 +571,18 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
 
         const shadow = this.shadowRoot ?? this.attachShadow({ mode: "open" });
         if (!this.#scroll || !shadow.contains(this.#scroll)) {
+            this.#scrollGuard?.unbind();
+            this.#scrollGuard = null;
             const style = document.createElement("style");
             style.textContent = hexEditorShadowCss();
             const wrap = document.createElement("div");
             wrap.className = "cw-hex-editor__wrap";
             const scroll = document.createElement("div");
             scroll.className = "cw-hex-editor__scroll";
+            scroll.setAttribute("data-ime-scroll-guard", "");
             const latin1 = document.createElement("pre");
             latin1.className = "cw-hex-editor__latin1";
+            latin1.setAttribute("data-ime-scroll-guard", "");
             latin1.setAttribute("aria-label", "Latin1 preview");
             wrap.append(scroll, latin1);
             scroll.addEventListener("scroll", this.#onHexScroll, { passive: true });
