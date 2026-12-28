@@ -21,17 +21,32 @@ export const HEX_EDITOR_SHADOW_CSS = `
     font-size: 0.8125rem;
     line-height: 1.5;
     font-variant-numeric: tabular-nums;
+    --hex-sel: rgba(0, 122, 204, 0.42);
+    --hex-cols: 16;
+    --hex-row-h: 1.5em;
+    --hex-letter-spacing: 0.08em;
+    --hex-col-gap: 0.5ch;
+    --addr-chars: 6;
+    --addr-w: calc(var(--addr-chars) * 1ch + var(--view-padding, 0.75rem) + 0.35rem);
     z-index: 1;
     pointer-events: auto;
+    outline: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
 }
 :host([hidden]) {
     display: none !important;
     content-visibility: auto;
 }
+:host([data-keypad="on"]) {
+    font-size: 1rem;
+    --hex-row-h: 2em;
+}
 .cw-hex-editor__wrap {
     display: grid;
     grid-template-columns: max-content minmax(0, 1fr) max-content;
-    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
     flex: 1 1 auto;
     min-width: 0;
     min-height: 0;
@@ -47,6 +62,7 @@ export const HEX_EDITOR_SHADOW_CSS = `
     grid-column: 1;
     grid-row: 1;
     box-sizing: border-box;
+    width: var(--addr-w);
     padding: 0.15rem 0.35rem 0.15rem var(--view-padding, 0.75rem);
     color: var(--view-muted, currentColor);
     opacity: 0.72;
@@ -67,13 +83,22 @@ export const HEX_EDITOR_SHADOW_CSS = `
     border-bottom: 1px solid rgba(128, 128, 128, 0.2);
 }
 .cw-hex-editor__head-cols-inner {
-    display: inline-block;
+    display: grid;
+    grid-template-columns: repeat(var(--hex-cols, 16), 3ch);
+    column-gap: var(--hex-col-gap);
+    width: max-content;
     box-sizing: border-box;
-    padding: 0.15rem 0 0.15rem var(--view-padding, 0.75rem);
-    white-space: pre;
+    padding: 0.15rem 0;
+    white-space: nowrap;
     color: var(--view-muted, currentColor);
     opacity: 0.78;
     will-change: transform;
+}
+.cw-hex-editor__head-col {
+    display: block;
+    width: 3ch;
+    white-space: pre;
+    text-align: left;
 }
 .cw-hex-editor__head-ascii {
     grid-column: 3;
@@ -89,76 +114,129 @@ export const HEX_EDITOR_SHADOW_CSS = `
     border-bottom: 1px solid rgba(128, 128, 128, 0.2);
     line-height: 1.5;
 }
-.cw-hex-editor__addresses {
-    grid-column: 1;
-    grid-row: 2;
-    box-sizing: border-box;
+.cw-hex-editor__chunk {
+    display: grid;
+    grid-template-columns: var(--addr-w) max-content;
+    align-items: start;
+    gap: 0;
+    row-gap: 0;
+    column-gap: 0;
+    width: max-content;
+    min-width: 100%;
     margin: 0;
-    padding: var(--view-padding, 0.75rem) 0.35rem var(--view-padding, 0.75rem) var(--view-padding, 0.75rem);
-    overflow: hidden;
-    white-space: pre;
-    font: inherit;
-    line-height: 1.5;
-    color: var(--view-muted, currentColor);
-    opacity: 0.82;
-    user-select: none;
-    pointer-events: none;
-    min-width: 0;
-    min-height: 0;
+    padding: 0;
 }
 .cw-hex-editor__address-chunk {
+    display: grid;
+    grid-auto-rows: var(--hex-row-h, 1.5em);
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    align-self: start;
+    box-sizing: border-box;
+    width: var(--addr-w);
+    margin: 0;
+    padding: 0 0.35rem 0 var(--view-padding, 0.75rem);
+    font: inherit;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0;
+    color: var(--view-muted, currentColor);
+    opacity: 0.82;
+    background-color: var(--view-bg, transparent);
+    user-select: none;
+    pointer-events: none;
+}
+.cw-hex-editor__address-row {
     display: block;
+    box-sizing: border-box;
+    height: var(--hex-row-h, 1.5em);
+    margin: 0;
+    padding: 0;
     white-space: pre;
-    line-height: 1.5;
-    min-height: 1.5em;
+    font: inherit;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0;
+    line-height: var(--hex-row-h, 1.5em);
 }
 .cw-hex-editor__scroll {
-    grid-column: 2;
+    grid-column: 1 / 3;
     grid-row: 2;
+    position: relative;
     box-sizing: border-box;
     min-width: 0;
     min-height: 0;
     overflow: auto;
-    padding: var(--view-padding, 0.75rem);
+    padding: var(--view-padding, 0.75rem) var(--view-padding, 0.75rem) 0 0;
     scrollbar-width: thin;
     scrollbar-gutter: stable;
     background: transparent;
     overscroll-behavior: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
 }
-.cw-hex-editor__input {
-    display: block;
-    box-sizing: border-box;
-    flex: 0 0 auto;
+.cw-hex-editor__grid {
+    display: grid;
+    grid-template-columns: repeat(var(--hex-cols, 16), 3ch);
+    grid-auto-rows: var(--hex-row-h, 1.5em);
+    align-content: start;
+    justify-content: start;
+    gap: 0;
+    row-gap: 0;
+    column-gap: var(--hex-col-gap);
     width: max-content;
     min-width: 100%;
-    height: auto;
-    min-height: 0;
+    margin: 0;
+    padding: 0;
+    font: inherit;
+    line-height: 1.5;
+    white-space: normal;
+}
+.cw-hex-editor__byte {
+    display: block;
+    box-sizing: border-box;
+    width: 3ch;
+    height: var(--hex-row-h, 1.5em);
+    min-height: var(--hex-row-h, 1.5em);
     margin: 0;
     padding: 0;
     border: none;
-    resize: none;
-    outline: none;
-    color: inherit;
-    background: transparent;
+    white-space: pre;
+    text-align: left;
+    text-transform: uppercase;
     font: inherit;
     font-variant-numeric: tabular-nums;
-    text-transform: uppercase;
-    letter-spacing: 0;
-    line-height: 1.5;
-    white-space: pre;
-    overflow-wrap: normal;
-    word-break: normal;
-    tab-size: 4;
-    overflow: hidden;
-    field-sizing: content;
-    content-visibility: auto;
-    contain-intrinsic-size: auto 8rem;
+    letter-spacing: var(--hex-letter-spacing);
+    line-height: var(--hex-row-h, 1.5em);
+    color: inherit;
+    background-color: transparent;
+    background-repeat: no-repeat;
+    background-position: 0 0;
+    background-size: 0 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
 }
-:host([data-latin1]) .cw-hex-editor__input {
-    content-visibility: visible;
+.cw-hex-editor__byte[data-sel="h"],
+.cw-hex-editor__byte[data-cur="h"] {
+    background-image: linear-gradient(var(--hex-sel), var(--hex-sel));
+    background-size: calc(1ch + var(--hex-letter-spacing)) 100%;
+    background-position: 0 0;
 }
-.cw-hex-editor__input::placeholder {
-    text-transform: none;
+.cw-hex-editor__byte[data-sel="l"],
+.cw-hex-editor__byte[data-cur="l"] {
+    background-image: linear-gradient(var(--hex-sel), var(--hex-sel));
+    background-size: calc(1ch + var(--hex-letter-spacing)) 100%;
+    background-position: calc(1ch + var(--hex-letter-spacing)) 0;
+}
+.cw-hex-editor__byte[data-sel="b"] {
+    background-image: linear-gradient(var(--hex-sel), var(--hex-sel));
+    background-size: calc(2ch + var(--hex-letter-spacing) * 2) 100%;
+    background-position: 0 0;
+}
+.cw-hex-editor__byte--ghost {
+    color: transparent;
+    pointer-events: none;
 }
 .cw-hex-editor__latin1 {
     grid-column: 3;
@@ -171,18 +249,28 @@ export const HEX_EDITOR_SHADOW_CSS = `
     max-width: min(48ch, 46vw);
     margin: 0;
     padding: var(--view-padding, 0.75rem);
-    overflow: auto;
+    overflow: hidden;
     white-space: pre;
     overflow-wrap: normal;
     word-break: normal;
-    line-height: 1.5;
+    line-height: var(--hex-row-h, 1.5em);
     text-transform: none;
     font-variant-numeric: tabular-nums;
     letter-spacing: 0;
+    word-spacing: calc(var(--hex-col-gap) / 2);
     border-left: 1px solid rgba(128, 128, 128, 0.35);
     background: var(--view-bg, inherit);
     color: inherit;
     scrollbar-width: none;
+}
+.cw-hex-editor__latin1-shift {
+    display: flex;
+    flex-direction: column;
+    width: max-content;
+    min-width: 100%;
+    margin: 0;
+    padding: 0;
+    will-change: transform;
 }
 :host([data-latin1]) .cw-hex-editor__latin1 {
     display: flex;
@@ -199,11 +287,9 @@ export const HEX_EDITOR_SHADOW_CSS = `
     margin: 0;
     padding: 0;
     white-space: pre;
-    line-height: 1.5;
+    line-height: var(--hex-row-h, 1.5em);
 }
-.cw-hex-editor__scroll::after,
-.cw-hex-editor__latin1::after,
-.cw-hex-editor__addresses::after {
+.cw-hex-editor__scroll::after {
     content: "";
     display: block;
     width: 100%;
@@ -257,6 +343,48 @@ export const HEX_EDITOR_SHADOW_CSS = `
     font: inherit;
     cursor: pointer;
     min-height: 1.5rem;
+}
+.cw-hex-editor__keypad {
+    display: none;
+    grid-column: 1 / -1;
+    grid-row: 4;
+    box-sizing: border-box;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    gap: 0.25rem;
+    padding: 0.35rem 0.5rem calc(0.35rem + env(safe-area-inset-bottom, 0px));
+    border-top: 1px solid rgba(128, 128, 128, 0.25);
+    background: color-mix(in oklab, var(--view-bg, transparent) 88%, transparent);
+    position: relative;
+    z-index: 3;
+}
+:host([data-keypad="on"]) .cw-hex-editor__keypad {
+    display: grid;
+}
+.cw-hex-editor__key {
+    box-sizing: border-box;
+    min-height: 2rem;
+    margin: 0;
+    padding: 0;
+    border: 1px solid rgba(128, 128, 128, 0.35);
+    border-radius: 0.35rem;
+    background: var(--view-bg, transparent);
+    color: inherit;
+    font: inherit;
+    font-size: 0.8rem;
+    line-height: 1;
+    cursor: pointer;
+    touch-action: manipulation;
+    user-select: none;
+    -webkit-user-select: none;
+}
+.cw-hex-editor__key:active {
+    background: rgba(0, 122, 204, 0.25);
+}
+.cw-hex-editor__key--action {
+    font-size: 0.72rem;
+}
+.cw-hex-editor__key--wide {
+    grid-column: span 2;
 }
 `;
 

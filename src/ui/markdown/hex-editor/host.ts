@@ -1,10 +1,11 @@
 /**
  * FIND:hex-editor
- * WHY: Hex pairs live in this shadow. markdown-view `@scope` does not pierce it.
- * INVARIANT: only [0-9a-fA-F] and pair spaces; blur/save pads an odd nibble with 0.
- * INVARIANT: text preview is a view of the same bytes — it must not replace hex SoT.
- * INVARIANT: HEX and text preview share row width/line height; scroll stays 1:1.
- * PERF: large buffers paint as chunk textareas; off-screen chunks use content-visibility.
+ * WHY: Hex matrix lives in this shadow. markdown-view `@scope` does not pierce it.
+ * INVARIANT: bytes are the source of truth; grid cells are a projection (CSS Grid, no space padding).
+ * INVARIANT: typing overwrites nibbles in place; Space inserts a byte; bytes never shift by 4 bits.
+ * INVARIANT: selection/caret are custom model state — native text selection is not used.
+ * INVARIANT: text preview is a view of the same bytes; it must not replace hex SoT.
+ * PERF: large buffers paint as chunk grids; off-screen chunks use content-visibility.
  * INVARIANT: while a paint is in flight and the user has not edited, commitBytes is #srcBytes.
  */
 import { ensureViewportTracking } from "@fest-lib/dom";
@@ -19,24 +20,45 @@ import {
     addressDigitsForLength,
     byteToRowDisplayIndex,
     bytesFromHex,
-    bytesToHexRowsSlice,
+    bytesToCompactHex,
     bytesToTextRowsSlice,
-    caretFromDigitIndex,
     compactHexDigits,
-    countHexDigitsBefore,
-    formatHexRows,
+    formatHexPairs,
     hexAddressRows,
-    hexColumnHeader,
-    hexSelectionToByteRange,
     normalizeHexColumns,
     normalizeHexEncoding,
-    padOddNibble,
     sanitizeHexDraft,
     type HexTextEncoding
 } from "./hex";
+import { deleteHexDigits, insertZeroByteHex, overwriteHexDigits } from "./hex-edit";
 import { hexEditorShadowCss } from "./styles";
 
 export const HEX_EDITOR_TAG = "cw-hex-editor";
+
+type HexChunk = {
+    el: HTMLDivElement;
+    wrap: HTMLDivElement;
+    cells: HTMLSpanElement[];
+    digits: string;
+    byteCount: number;
+    addressEl: HTMLElement;
+    latin1El: HTMLElement | null;
+    latin1Plain: string;
+    latin1Aligned: boolean;
+    eofCell: HTMLSpanElement | null;
+};
+
+type HexDrag = {
+    chunk: HexChunk;
+    pointerId: number;
+    mode: "mouse" | "touch-pending" | "touch-selecting";
+    startX: number;
+    startY: number;
+    anchorDigit: number;
+    anchorByte: number;
+    moved: boolean;
+    timer: ReturnType<typeof setTimeout> | null;
+};
 
 const HEX_COLUMNS_LS_KEY = "cwsp:hex-columns";
 const HEX_ENCODING_LS_KEY = "cwsp:hex-encoding";
@@ -53,6 +75,23 @@ const isWideHexViewport = (): boolean => {
         return typeof matchMedia === "function" ? matchMedia("(min-width: 720px)").matches : true;
     } catch {
         return true;
+    }
+};
+const shouldShowHexKeypad = (): boolean => {
+    try {
+        if (typeof document !== "undefined" && document.documentElement?.dataset?.cwspNativeShell === "capacitor") {
+            return true;
+        }
+        if (typeof matchMedia === "function" && (matchMedia("(pointer: coarse)").matches || matchMedia("(max-width: 640px)").matches)) {
+            return true;
+        }
+    } catch {
+        /* platform probe optional */
+    }
+    try {
+        return typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+    } catch {
+        return false;
     }
 };
 const defaultHexColumns = (): number => {
@@ -77,22 +116,24 @@ const defaultHexEncoding = (): HexTextEncoding => {
 
 export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTMLElement : (Object as any)) {
     #scroll: HTMLDivElement | null = null;
-    #addresses: HTMLPreElement | null = null;
     #headColsInner: HTMLDivElement | null = null;
     #columnsSelect: HTMLSelectElement | null = null;
     #encodingSelect: HTMLSelectElement | null = null;
-    #chunks: HTMLTextAreaElement[] = [];
-    #addressEls: HTMLElement[] = [];
     #latin1: HTMLPreElement | null = null;
+    #latin1X: HTMLDivElement | null = null;
+    #latin1Y: HTMLDivElement | null = null;
     #toggle: HTMLButtonElement | null = null;
+    #keypadEl: HTMLDivElement | null = null;
+    #hostBound = false;
     #resize: ResizeObserver | null = null;
-    #painting = false;
-    #latin1Parts: string[] = [];
-    #latin1AlignedParts: boolean[] = [];
-    #latin1Els: HTMLElement[] = [];
-    #latin1OriginEnd = 0;
-    #selFrom = -1;
-    #selTo = -1;
+    #chunks: HexChunk[] = [];
+    #chunkByEl = new WeakMap<HTMLDivElement, HexChunk>();
+    #selChunk: HexChunk | null = null;
+    #anchorDigit = 0;
+    #focusDigit = 0;
+    #highlightedChunk: HexChunk | null = null;
+    #latin1HighlightChunk: HexChunk | null = null;
+    #drag: HexDrag | null = null;
     #syncingScroll = false;
     #srcBytes = new Uint8Array(0);
     #paintedOriginEnd = 0;
@@ -105,6 +146,12 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     #addrDigits = 6;
     #addressRefreshRaf = 0;
     #pendingScrollRestore: { top: number; left: number } | null = null;
+    #scrollAnims = new Map<HTMLElement, { anim: Animation; axis: "x" | "y" }>();
+    #scrollDrivenActive = false;
+    #scrollSyncRaf = 0;
+    #touchMoveGuard = (e: TouchEvent): void => {
+        if (this.#drag?.mode === "touch-selecting") e.preventDefault();
+    };
 
     get columns(): number {
         return this.#columns;
@@ -115,16 +162,25 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         if (next === this.#columns) return;
         const scrollTop = this.#scroll?.scrollTop ?? 0;
         const scrollLeft = this.#scroll?.scrollLeft ?? 0;
-        const bytes = this.bytes;
         this.#columns = next;
         try {
             globalThis.localStorage?.setItem?.(HEX_COLUMNS_LS_KEY, String(next));
         } catch {
             /* private mode */
         }
+        this.style.setProperty("--hex-cols", String(next));
+        this.#renderHeadColumns();
         this.#syncControls();
-        this.#pendingScrollRestore = { top: scrollTop, left: scrollLeft };
-        void this.#paintHex(bytes);
+        this.#refreshAddresses();
+        this.#rerenderLatin1All();
+        this.#alignPairHeights();
+        this.#syncHighlights();
+        if (this.#scroll) {
+            this.#scroll.scrollTop = scrollTop;
+            this.#scroll.scrollLeft = scrollLeft;
+            this.#syncPanelsFromHex();
+        }
+        this.#scheduleScrollSyncUpdate();
     }
 
     get encoding(): HexTextEncoding {
@@ -141,11 +197,11 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             /* private mode */
         }
         this.#syncControls();
-        this.#rerenderTextFromChunks();
+        this.#rerenderLatin1All();
     }
 
     get value(): string {
-        return this.#chunkHex();
+        return this.#allDigits();
     }
 
     set value(next: string) {
@@ -163,13 +219,8 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         void this.#paintHex(next);
     }
 
-    /** Pad the trailing nibble, reformat pairs, return disk bytes. */
     commitBytes(): Uint8Array {
-        if (!this.#dirty) {
-            this.#padLastChunk();
-            return this.#srcBytes;
-        }
-        this.#padLastChunk();
+        if (!this.#dirty) return this.#srcBytes;
         const out = this.#bytesFromChunksAndTail();
         this.#srcBytes = out;
         this.#dirty = false;
@@ -182,6 +233,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
 
     clearDraft(): void {
         this.#paintGen += 1;
+        this.#cancelDrag();
         this.#srcBytes = new Uint8Array(0);
         this.#paintedOriginEnd = 0;
         this.#dirty = false;
@@ -190,32 +242,31 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.removeAttribute("aria-busy");
         this.#ensureTree();
         this.#addrDigits = 6;
-        this.#replaceChunks([""]);
+        this.style.setProperty("--addr-chars", "6");
+        this.#clearChunks();
+        this.#createChunk("", 0);
         this.#setLatin1Open(false);
-        this.#resetLatin1();
-        const first = this.#chunks[0];
-        if (first) {
-            first.scrollTop = 0;
-            first.scrollLeft = 0;
-        }
         if (this.#scroll) {
             this.#scroll.scrollTop = 0;
             this.#scroll.scrollLeft = 0;
             this.#scrollGuard?.capture();
         }
         this.#syncPanelsFromHex();
+        this.#syncHighlights();
     }
 
     placeCaretAtStart(): void {
-        const ta = this.#chunks[0] ?? this.#ensureTree();
+        this.#ensureTree();
         this.#setLatin1Open(false);
-        ta.focus({ preventScroll: true });
-        ta.setSelectionRange(0, 0);
+        const chunk = this.#chunks[0] ?? this.#createChunk("", 0);
+        this.#focusHost();
+        this.#setSelection(chunk, 0, 0);
+        this.#syncHighlights();
     }
 
     get sourceElement(): HTMLTextAreaElement | null {
         this.#ensureTree();
-        return this.#chunks[0] ?? null;
+        return null;
     }
 
     hasFocus(): boolean {
@@ -225,6 +276,38 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         return Boolean(this.shadowRoot?.contains(active));
     }
 
+    focus(options?: FocusOptions): void {
+        this.#focusHost(options);
+    }
+
+    selectAll(): void {
+        this.#ensureTree();
+        const chunk = this.#activeChunkForInput();
+        if (!chunk) return;
+        this.#focusHost();
+        this.#setSelection(chunk, 0, chunk.digits.length);
+    }
+
+    selectedText(): string {
+        const chunk = this.#selChunk && this.#chunks.includes(this.#selChunk) ? this.#selChunk : this.#chunks[0];
+        if (!chunk) return "";
+        const { a, b } = this.#selectionDigits(chunk);
+        if (a === b) return "";
+        return formatHexPairs(chunk.digits.slice(a, b));
+    }
+
+    insertText(text: string): boolean {
+        this.#ensureTree();
+        const digits = compactHexDigits(String(text ?? ""));
+        if (!digits) return false;
+        const chunk = this.#activeChunkForInput();
+        if (!chunk) return false;
+        const { a, b } = this.#selectionDigits(chunk);
+        const next = overwriteHexDigits(chunk.digits, a, b, digits);
+        this.#commitEdit(chunk, next, true);
+        return true;
+    }
+
     connectedCallback(): void {
         try {
             ensureViewportTracking();
@@ -232,18 +315,26 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             /* Viewport optional */
         }
         this.#ensureTree();
+        this.#bindHost();
         this.#bindScrollGuard();
-        document.addEventListener("selectionchange", this.#onHexSelection);
+        this.#scheduleScrollSyncUpdate();
     }
 
     disconnectedCallback(): void {
         this.#paintGen += 1;
+        this.#cancelDrag();
         this.#scrollGuard?.unbind();
         if (this.#addressRefreshRaf) {
             cancelAnimationFrame(this.#addressRefreshRaf);
             this.#addressRefreshRaf = 0;
         }
-        document.removeEventListener("selectionchange", this.#onHexSelection);
+        if (this.#scrollSyncRaf) {
+            cancelAnimationFrame(this.#scrollSyncRaf);
+            this.#scrollSyncRaf = 0;
+        }
+        for (const { anim } of this.#scrollAnims.values()) anim.cancel();
+        this.#scrollAnims.clear();
+        this.#scrollDrivenActive = false;
         this.#resize?.disconnect();
         this.#resize = null;
     }
@@ -270,15 +361,17 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         }
     }
 
-    #chunkHex(): string {
-        return this.#chunks
-            .map((ta) => ta.value)
-            .filter((part) => part.length > 0)
-            .join(" ");
+    #digitsFromBytesSlice(bytes: Uint8Array, start: number, end: number): string {
+        if (end <= start) return "";
+        return bytesToCompactHex(bytes.subarray(start, end)).toUpperCase();
+    }
+
+    #allDigits(): string {
+        return this.#chunks.map((chunk) => chunk.digits).join("");
     }
 
     #bytesFromChunksAndTail(): Uint8Array {
-        const painted = bytesFromHex(this.#chunkHex());
+        const painted = bytesFromHex(this.#allDigits());
         if (this.#loading && this.#paintedOriginEnd < this.#srcBytes.length) {
             const tail = this.#srcBytes.subarray(this.#paintedOriginEnd);
             const out = new Uint8Array(painted.length + tail.length);
@@ -289,306 +382,195 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         return painted;
     }
 
-    #activeChunk(): HTMLTextAreaElement | null {
-        const active = this.shadowRoot?.activeElement;
-        if (active instanceof HTMLTextAreaElement && this.#chunks.includes(active)) return active;
-        return this.#chunks[0] ?? null;
-    }
-
-    #padLastChunk(): void {
-        const ta = this.#chunks[this.#chunks.length - 1];
-        if (!ta) return;
-        const next = formatHexRows(padOddNibble(compactHexDigits(ta.value)), this.#columns);
-        if (next === ta.value) return;
-        ta.value = next;
-        this.#stampChunk(ta);
-        this.#fitChunk(ta);
-        this.#refreshAddressChunks();
-    }
-
-    #stampChunk(ta: HTMLTextAreaElement): void {
-        ta.dataset.bytes = String((compactHexDigits(ta.value).length / 2) | 0);
-    }
-
-    #bytesBefore(ta: HTMLTextAreaElement): number {
-        let n = 0;
-        for (const chunk of this.#chunks) {
-            if (chunk === ta) return n;
-            n += Number(chunk.dataset.bytes || 0) || (compactHexDigits(chunk.value).length / 2) | 0;
+    #activeChunkForInput(): HexChunk | null {
+        if (this.#selChunk && this.#chunks.includes(this.#selChunk)) return this.#selChunk;
+        const first = this.#chunks[0] ?? null;
+        if (first) {
+            this.#selChunk = first;
+            this.#anchorDigit = 0;
+            this.#focusDigit = 0;
         }
-        return n;
+        return first;
     }
 
-    #addressChunkText(startByte: number, byteCount: number): string {
-        return hexAddressRows(startByte, byteCount, this.#columns, this.#addrDigits);
+    #selectionDigits(chunk: HexChunk): { a: number; b: number } {
+        const len = chunk.digits.length;
+        const anchor = Math.max(0, Math.min(this.#anchorDigit, len));
+        const focus = Math.max(0, Math.min(this.#focusDigit, len));
+        return { a: Math.min(anchor, focus), b: Math.max(anchor, focus) };
     }
 
-    #appendAddressChunk(startByte: number, byteCount: number): void {
-        if (!this.#addresses) return;
-        const span = document.createElement("span");
-        span.className = "cw-hex-editor__address-chunk";
-        span.textContent = this.#addressChunkText(startByte, byteCount);
-        this.#addresses.append(span);
-        this.#addressEls.push(span);
+    #setSelection(chunk: HexChunk, anchor: number, focus: number): void {
+        const len = chunk.digits.length;
+        this.#selChunk = chunk;
+        this.#anchorDigit = Math.max(0, Math.min(anchor, len));
+        this.#focusDigit = Math.max(0, Math.min(focus, len));
+        this.#syncHighlights();
     }
 
-    #refreshAddressChunks(): void {
-        if (!this.#addresses) return;
-        let offset = 0;
-        for (let i = 0; i < this.#chunks.length; i++) {
-            const ta = this.#chunks[i];
-            const bytes = Number(ta.dataset.bytes || 0) || (compactHexDigits(ta.value).length / 2) | 0;
-            const span = this.#addressEls[i];
-            if (span) span.textContent = this.#addressChunkText(offset, bytes);
-            offset += bytes;
+    #bindHost(): void {
+        if (this.#hostBound) return;
+        this.#hostBound = true;
+        this.addEventListener("keydown", this.#onKeyDown);
+        this.addEventListener("focus", this.#onHostFocus);
+        this.addEventListener("blur", this.#onHostBlur);
+    }
+
+    #focusHost(options?: FocusOptions): void {
+        if (!this.hasAttribute("tabindex")) this.setAttribute("tabindex", "-1");
+        try {
+            HTMLElement.prototype.focus.call(this, options ?? { preventScroll: true });
+        } catch {
+            try {
+                HTMLElement.prototype.focus.call(this);
+            } catch {
+                /* focus optional */
+            }
         }
     }
 
-    #scheduleAddressRefresh(): void {
-        if (this.#addressRefreshRaf) return;
-        if (typeof requestAnimationFrame !== "function") {
-            this.#refreshAddressChunks();
-            return;
-        }
-        this.#addressRefreshRaf = requestAnimationFrame(() => {
-            this.#addressRefreshRaf = 0;
-            this.#refreshAddressChunks();
-        });
-    }
-
-    #rewriteLive(ta = this.#activeChunk()): void {
-        if (!ta || this.#painting) return;
-        const digits = compactHexDigits(ta.value);
-        const next = formatHexRows(digits, this.#columns);
-        if (next === ta.value) {
-            this.#stampChunk(ta);
-            this.#syncLatin1Sel();
-            return;
-        }
-        const caretDigits = countHexDigitsBefore(ta.value, ta.selectionStart ?? 0);
-        this.#painting = true;
-        ta.value = next;
-        const pos = caretFromDigitIndex(next, caretDigits);
-        ta.setSelectionRange(pos, pos);
-        this.#painting = false;
-        this.#stampChunk(ta);
-        this.#fitChunk(ta);
-        this.#dirty = true;
-        this.#refreshLatin1Chunk(ta);
-        this.#scheduleAddressRefresh();
-        this.#syncLatin1Sel();
-    }
-
-    #onBeforeInput = (e: InputEvent): void => {
-        if (e.inputType === "insertText" && e.data && /[^0-9a-fA-F\s]/.test(e.data)) {
-            e.preventDefault();
-            const data = sanitizeHexDraft(e.data);
-            if (!data) return;
-            this.#insertSanitized(data, e.currentTarget as HTMLTextAreaElement);
-        }
+    #onHostFocus = (): void => {
+        this.#syncHighlights();
     };
 
-    #onPaste = (e: ClipboardEvent): void => {
-        e.preventDefault();
-        const data = sanitizeHexDraft(e.clipboardData?.getData("text") || "");
-        if (!data) return;
-        this.#insertSanitized(data, e.currentTarget as HTMLTextAreaElement);
+    #onHostBlur = (): void => {
+        this.#syncHighlights();
     };
 
-    #insertSanitized(raw: string, target?: HTMLTextAreaElement | null): void {
-        const ta = target ?? this.#activeChunk() ?? this.#ensureTree();
-        const start = ta.selectionStart ?? ta.value.length;
-        const end = ta.selectionEnd ?? start;
-        ta.value = `${ta.value.slice(0, start)}${raw}${ta.value.slice(end)}`;
-        const caret = start + raw.length;
-        ta.setSelectionRange(caret, caret);
-        this.#dirty = true;
-        this.#rewriteLive(ta);
-        ta.dispatchEvent(new Event("input", { bubbles: true }));
+    #makeCell(byteIndex: number, digits: string): HTMLSpanElement {
+        const cell = document.createElement("span");
+        cell.className = "cw-hex-editor__byte";
+        cell.dataset.byteIndex = String(byteIndex);
+        cell.textContent = digits.slice(byteIndex * 2, byteIndex * 2 + 2);
+        return cell;
     }
 
-    #onBlur = (e: Event): void => {
-        const ta = e.currentTarget instanceof HTMLTextAreaElement ? e.currentTarget : this.#activeChunk();
-        if (!ta) return;
-        ta.value = formatHexRows(padOddNibble(compactHexDigits(ta.value)), this.#columns);
-        this.#stampChunk(ta);
-        this.#fitChunk(ta);
-        this.#refreshLatin1Chunk(ta);
-        this.#refreshAddressChunks();
-    };
-
-    #resetLatin1(): void {
-        this.#latin1Parts = [];
-        this.#latin1AlignedParts = [];
-        this.#latin1Els = [];
-        this.#latin1OriginEnd = 0;
-        this.#selFrom = -1;
-        this.#selTo = -1;
-        this.#latin1?.replaceChildren();
-    }
-
-    #appendLatin1Slice(bytes: Uint8Array, start: number, end: number): void {
-        if (end <= start || end <= this.#latin1OriginEnd) return;
-        const lo = Math.max(start, this.#latin1OriginEnd);
-        const decoded = bytesToTextRowsSlice(bytes, lo, end, this.#columns, this.#encoding);
-        this.#latin1Parts.push(decoded.text);
-        this.#latin1AlignedParts.push(decoded.aligned);
-        this.#latin1OriginEnd = end;
-        if (!this.#latin1 || !this.hasAttribute("data-latin1")) return;
-        const span = this.#latin1Span(decoded.text);
-        this.#latin1Els.push(span);
-        this.#latin1.append(span);
-        this.#alignPairHeight(this.#latin1Els.length - 1);
-    }
-
-    #latin1Span(text: string): HTMLSpanElement {
-        const span = document.createElement("span");
-        span.className = "cw-hex-editor__latin1-chunk";
-        span.textContent = text;
-        return span;
-    }
-
-    #refreshLatin1Chunk(ta: HTMLTextAreaElement): void {
-        if (!this.hasAttribute("data-latin1") || !this.#latin1) return;
-        const idx = this.#chunks.indexOf(ta);
-        if (idx < 0) return;
-        if (idx >= this.#latin1Parts.length) return;
-        const decoded = bytesFromHex(ta.value);
-        const next = bytesToTextRowsSlice(decoded, 0, decoded.length, this.#columns, this.#encoding);
-        this.#latin1Parts[idx] = next.text;
-        this.#latin1AlignedParts[idx] = next.aligned;
-        this.#selFrom = -1;
-        this.#selTo = -1;
-        this.#renderLatin1Plain();
-    }
-
-    #rerenderTextFromChunks(): void {
-        const scrollTop = this.#scroll?.scrollTop ?? 0;
-        this.#resetLatin1();
-        for (const ta of this.#chunks) {
-            const decoded = bytesFromHex(ta.value);
-            const next = bytesToTextRowsSlice(decoded, 0, decoded.length, this.#columns, this.#encoding);
-            this.#latin1Parts.push(next.text);
-            this.#latin1AlignedParts.push(next.aligned);
-            this.#latin1OriginEnd += decoded.length;
+    #createChunk(digitsRaw: string, startByte: number): HexChunk {
+        const digits = compactHexDigits(digitsRaw).toUpperCase();
+        const grid = document.createElement("div");
+        grid.className = "cw-hex-editor__grid";
+        const cells: HTMLSpanElement[] = [];
+        const frag = document.createDocumentFragment();
+        for (let i = 0; i < digits.length; i += 2) {
+            const cell = this.#makeCell(i >> 1, digits);
+            frag.append(cell);
+            cells.push(cell);
         }
-        if (this.hasAttribute("data-latin1")) {
-            this.#renderLatin1Plain();
-        } else {
-            this.#latin1?.replaceChildren();
-            this.#latin1Els = [];
+        grid.append(frag);
+        const byteCount = digits.length / 2;
+        grid.style.setProperty("--hex-rows", String(Math.ceil(byteCount / Math.max(1, this.#columns))));
+        const addressEl = document.createElement("span");
+        addressEl.className = "cw-hex-editor__address-chunk";
+        this.#renderAddressChunk(addressEl, startByte, byteCount);
+        const wrap = document.createElement("div");
+        wrap.className = "cw-hex-editor__chunk";
+        wrap.append(addressEl, grid);
+        const chunk: HexChunk = {
+            el: grid,
+            wrap,
+            cells,
+            digits,
+            byteCount,
+            addressEl,
+            latin1El: null,
+            latin1Plain: "",
+            latin1Aligned: true,
+            eofCell: null
+        };
+        this.#chunks.push(chunk);
+        this.#chunkByEl.set(grid, chunk);
+        this.#scroll?.append(wrap);
+        if (this.hasAttribute("data-latin1")) this.#ensureLatin1Chunk(chunk);
+        if (!this.#selChunk) {
+            this.#selChunk = chunk;
+            this.#anchorDigit = 0;
+            this.#focusDigit = 0;
         }
-        this.#syncLatin1Sel();
-        if (this.#scroll) this.#scroll.scrollTop = scrollTop;
-        this.#syncPanelsFromHex();
+        return chunk;
     }
 
-    async #catchUpLatin1(): Promise<void> {
-        if (!this.hasAttribute("data-latin1")) return;
-        const bytes = this.#dirty ? this.#bytesFromChunksAndTail() : this.#srcBytes;
-        const end = this.#loading && !this.#dirty ? this.#paintedOriginEnd : bytes.length;
-        while (this.#latin1OriginEnd < end) {
-            const start = this.#latin1OriginEnd;
-            const next = Math.min(start + (start === 0 ? HEX_PAINT_FIRST_BYTES : HEX_PAINT_CHUNK_BYTES), end);
-            this.#appendLatin1Slice(bytes, start, next);
-            if (next < end) await yieldToMain();
+    #ensureLatin1Chunk(chunk: HexChunk): void {
+        if (!this.#latin1) return;
+        if (!chunk.latin1El) {
+            const span = document.createElement("span");
+            span.className = "cw-hex-editor__latin1-chunk";
+            (this.#latin1Y ?? this.#latin1).append(span);
+            chunk.latin1El = span;
         }
-        this.#alignPairHeights();
-        this.#syncPanelsFromHex();
+        this.#renderLatin1Chunk(chunk);
     }
 
-    #renderLatin1Plain(): void {
-        const pre = this.#latin1;
-        if (!pre) return;
-        pre.replaceChildren();
-        this.#latin1Els = [];
-        for (const part of this.#latin1Parts) {
-            const span = this.#latin1Span(part);
-            this.#latin1Els.push(span);
-            pre.append(span);
-        }
-        this.#alignPairHeights();
-        this.#syncScrollFromHex();
+    #renderLatin1Chunk(chunk: HexChunk): void {
+        if (!chunk.latin1El) return;
+        const bytes = bytesFromHex(chunk.digits);
+        const decoded = bytesToTextRowsSlice(bytes, 0, bytes.length, this.#columns, this.#encoding);
+        chunk.latin1Plain = decoded.text;
+        chunk.latin1Aligned = decoded.aligned;
+        this.#paintLatin1Text(chunk);
     }
 
-    #onHexSelection = (): void => {
-        if (!this.hasAttribute("data-latin1")) return;
-        const active = this.shadowRoot?.activeElement ?? document.activeElement;
-        if (active !== this && !(active instanceof HTMLTextAreaElement && this.#chunks.includes(active))) return;
-        this.#syncLatin1Sel();
-    };
-
-    #clearLatin1Selection(): void {
-        if (this.#selFrom === -1 && this.#selTo === -1) return;
-        this.#selFrom = -1;
-        this.#selTo = -1;
-        this.#renderLatin1Plain();
-    }
-
-    #syncLatin1Sel(): void {
-        const ta = this.#activeChunk();
-        const pre = this.#latin1;
-        if (!ta || !pre || !this.hasAttribute("data-latin1")) return;
-        const start = ta.selectionStart ?? 0;
-        const end = ta.selectionEnd ?? start;
-        if (start === end) {
-            this.#clearLatin1Selection();
-            return;
-        }
-        if (!this.#latin1AlignedParts.every(Boolean)) {
-            this.#clearLatin1Selection();
-            return;
-        }
-        const local = hexSelectionToByteRange(ta.value, start, end);
-        const base = this.#bytesBefore(ta);
-        const from = byteToRowDisplayIndex(base + local.from, this.#columns);
-        const to = byteToRowDisplayIndex(base + local.to, this.#columns);
-        const total = this.#latin1Parts.reduce((n, part) => n + part.length, 0);
-        const lo = Math.max(0, Math.min(from, total));
-        const hi = Math.max(lo, Math.min(to, total));
-        if (lo === this.#selFrom && hi === this.#selTo) return;
-        this.#selFrom = lo;
-        this.#selTo = hi;
-        pre.replaceChildren();
-        this.#latin1Els = [];
-        let pos = 0;
-        for (const part of this.#latin1Parts) {
-            const wrap = this.#latin1Span("");
-            wrap.replaceChildren();
-            const a = pos;
-            const b = pos + part.length;
-            if (hi <= a || lo >= b) {
-                wrap.textContent = part;
-            } else {
-                const s0 = Math.max(0, lo - a);
-                const s1 = Math.min(part.length, hi - a);
-                if (s0 > 0) wrap.append(part.slice(0, s0));
+    #paintLatin1Text(chunk: HexChunk): void {
+        const el = chunk.latin1El;
+        if (!el) return;
+        const plain = chunk.latin1Plain;
+        el.replaceChildren();
+        if (
+            chunk === this.#selChunk &&
+            this.#anchorDigit !== this.#focusDigit &&
+            chunk.latin1Aligned &&
+            plain.length > 0
+        ) {
+            const { a, b } = this.#selectionDigits(chunk);
+            const from = byteToRowDisplayIndex(Math.floor(a / 2), this.#columns);
+            const to = byteToRowDisplayIndex(Math.ceil(b / 2), this.#columns);
+            const lo = Math.max(0, Math.min(from, plain.length));
+            const hi = Math.max(lo, Math.min(to, plain.length));
+            if (lo < hi) {
+                if (lo > 0) el.append(plain.slice(0, lo));
                 const mark = document.createElement("mark");
                 mark.className = "cw-hex-editor__latin1-sel";
-                mark.textContent = part.slice(s0, s1);
-                wrap.append(mark);
-                if (s1 < part.length) wrap.append(part.slice(s1));
+                mark.textContent = plain.slice(lo, hi);
+                el.append(mark);
+                if (hi < plain.length) el.append(plain.slice(hi));
+                return;
             }
-            this.#latin1Els.push(wrap);
-            pre.append(wrap);
-            pos = b;
         }
+        el.textContent = plain;
+    }
+
+    #rerenderLatin1All(): void {
+        if (!this.hasAttribute("data-latin1") || !this.#latin1) {
+            for (const chunk of this.#chunks) chunk.latin1El = null;
+            (this.#latin1Y ?? this.#latin1)?.replaceChildren();
+            this.#latin1HighlightChunk = null;
+            return;
+        }
+        (this.#latin1Y ?? this.#latin1).replaceChildren();
+        this.#latin1HighlightChunk = null;
+        for (const chunk of this.#chunks) {
+            chunk.latin1El = null;
+            this.#ensureLatin1Chunk(chunk);
+        }
+        this.#syncLatin1Highlight();
         this.#alignPairHeights();
-        this.#syncScrollFromHex();
+        this.#syncPanelsFromHex();
+    }
+
+    #syncLatin1Highlight(): void {
+        const active =
+            this.#selChunk && this.#chunks.includes(this.#selChunk) && this.#anchorDigit !== this.#focusDigit
+                ? this.#selChunk
+                : null;
+        const prev = this.#latin1HighlightChunk;
+        if (prev && prev !== active) this.#paintLatin1Text(prev);
+        this.#latin1HighlightChunk = active;
+        if (active) this.#paintLatin1Text(active);
     }
 
     #setLatin1Open(open: boolean): void {
         this.toggleAttribute("data-latin1", open);
         this.#syncControls();
-        if (open) {
-            void this.#catchUpLatin1().then(() => {
-                this.#renderLatin1Plain();
-                this.#syncLatin1Sel();
-                this.#alignPairHeights();
-                this.#syncPanelsFromHex();
-            });
-        }
-        this.#syncPanelsFromHex();
+        this.#rerenderLatin1All();
     }
 
     #toggleLatin1 = (e: Event): void => {
@@ -609,145 +591,725 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.encoding = target.value;
     };
 
-    #fitChunk(ta: HTMLTextAreaElement): void {
-        ta.style.height = "auto";
-        ta.style.height = `${Math.max(ta.scrollHeight, 0)}px`;
+    #clearChunkHighlight(chunk: HexChunk): void {
+        for (const cell of chunk.cells) {
+            if (cell.dataset.sel) delete cell.dataset.sel;
+            if (cell.dataset.cur) delete cell.dataset.cur;
+        }
+        if (chunk.eofCell) {
+            chunk.eofCell.remove();
+            chunk.eofCell = null;
+        }
     }
 
-    #fitAll = (): void => {
-        for (const ta of this.#chunks) this.#fitChunk(ta);
-        this.#alignPairHeights();
-        this.#syncPanelsFromHex();
+    #syncHighlights(): void {
+        const prev = this.#highlightedChunk;
+        if (prev) this.#clearChunkHighlight(prev);
+        const chunk = this.#selChunk && this.#chunks.includes(this.#selChunk) ? this.#selChunk : null;
+        this.#highlightedChunk = chunk;
+        if (chunk) {
+            const len = chunk.digits.length;
+            const anchor = Math.max(0, Math.min(this.#anchorDigit, len));
+            const focus = Math.max(0, Math.min(this.#focusDigit, len));
+            const a = Math.min(anchor, focus);
+            const b = Math.max(anchor, focus);
+            if (a !== b) {
+                const firstByte = a >> 1;
+                const lastByte = (b - 1) >> 1;
+                for (let bi = firstByte; bi <= lastByte; bi++) {
+                    const cell = chunk.cells[bi];
+                    if (!cell) continue;
+                    const hiSel = bi * 2 >= a && bi * 2 < b;
+                    const loSel = bi * 2 + 1 >= a && bi * 2 + 1 < b;
+                    cell.dataset.sel = hiSel && loSel ? "b" : hiSel ? "h" : "l";
+                }
+            } else if (this.hasFocus()) {
+                if (focus < len) {
+                    const cell = chunk.cells[focus >> 1];
+                    if (cell) cell.dataset.cur = (focus & 1) === 0 ? "h" : "l";
+                } else if (focus === len) {
+                    const ghost = document.createElement("span");
+                    ghost.className = "cw-hex-editor__byte cw-hex-editor__byte--ghost";
+                    ghost.textContent = "\u00a0\u00a0";
+                    ghost.dataset.cur = "h";
+                    chunk.el.append(ghost);
+                    chunk.eofCell = ghost;
+                }
+            }
+        }
+        this.#syncLatin1Highlight();
+    }
+
+    #applyChunkDigits(chunk: HexChunk, rawDigits: string): boolean {
+        const digits = compactHexDigits(rawDigits).toUpperCase();
+        const old = chunk.digits;
+        if (digits === old) return false;
+        chunk.digits = digits;
+        chunk.byteCount = digits.length / 2;
+        if (old.length === digits.length) {
+            let first = -1;
+            let last = -1;
+            const bytes = chunk.cells.length;
+            for (let b = 0; b < bytes; b++) {
+                const s = b * 2;
+                if (old[s] !== digits[s] || old[s + 1] !== digits[s + 1]) {
+                    if (first < 0) first = b;
+                    last = b;
+                }
+            }
+            if (first >= 0) {
+                for (let b = first; b <= last; b++) {
+                    const cell = chunk.cells[b];
+                    if (cell) cell.textContent = digits.slice(b * 2, b * 2 + 2);
+                }
+            }
+        } else {
+            if (chunk.eofCell) {
+                chunk.eofCell.remove();
+                chunk.eofCell = null;
+            }
+            const frag = document.createDocumentFragment();
+            const cells: HTMLSpanElement[] = [];
+            for (let i = 0; i < digits.length; i += 2) {
+                const cell = this.#makeCell(i >> 1, digits);
+                frag.append(cell);
+                cells.push(cell);
+            }
+            chunk.el.replaceChildren(frag);
+            chunk.cells = cells;
+            chunk.el.style.setProperty(
+                "--hex-rows",
+                String(Math.ceil(chunk.byteCount / Math.max(1, this.#columns)))
+            );
+            this.#refreshAddresses();
+            this.#alignPairHeights();
+        }
+        this.#dirty = true;
+        if (chunk.latin1El) this.#renderLatin1Chunk(chunk);
+        this.#scheduleScrollSyncUpdate();
+        return true;
+    }
+
+    #commitEdit(chunk: HexChunk, result: { digits: string; caretDigit: number }, emit: boolean): void {
+        this.#applyChunkDigits(chunk, result.digits);
+        const len = chunk.digits.length;
+        this.#selChunk = chunk;
+        this.#anchorDigit = Math.max(0, Math.min(result.caretDigit, len));
+        this.#focusDigit = this.#anchorDigit;
+        this.#syncHighlights();
+        if (emit) this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    }
+
+    #applyInsertBase(
+        chunk: HexChunk,
+        baseDigits: string,
+        digit: number,
+        endDigit: number,
+        data: string,
+        emit: boolean
+    ): boolean {
+        if (compactHexDigits(data)) {
+            const next = overwriteHexDigits(baseDigits, digit, endDigit, data);
+            this.#commitEdit(chunk, next, emit);
+            return true;
+        }
+        if (/\s/.test(data)) {
+            const next = insertZeroByteHex(baseDigits, digit, endDigit);
+            this.#commitEdit(chunk, next, emit);
+            return true;
+        }
+        return false;
+    }
+
+    #applyDeleteBase(
+        chunk: HexChunk,
+        baseDigits: string,
+        digit: number,
+        endDigit: number,
+        backward: boolean,
+        emit: boolean
+    ): void {
+        const next = deleteHexDigits(baseDigits, digit, endDigit, backward);
+        if (!next) return;
+        this.#commitEdit(chunk, next, emit);
+    }
+
+    #handleInsertInput(data: string): void {
+        const chunk = this.#activeChunkForInput();
+        if (!chunk) return;
+        const { a, b } = this.#selectionDigits(chunk);
+        this.#applyInsertBase(chunk, chunk.digits, a, b, data, true);
+    }
+
+    #handleDeleteInput(backward: boolean): void {
+        const chunk = this.#activeChunkForInput();
+        if (!chunk) return;
+        const { a, b } = this.#selectionDigits(chunk);
+        this.#applyDeleteBase(chunk, chunk.digits, a, b, backward, true);
+    }
+
+    #onKeyDown = (e: KeyboardEvent): void => {
+        const key = String(e.key || "");
+        const mod = e.ctrlKey || e.metaKey;
+        if (mod && key.toLowerCase() === "a") {
+            e.preventDefault();
+            this.selectAll();
+            return;
+        }
+        if (mod && key.toLowerCase() === "c") {
+            e.preventDefault();
+            this.#copySelectionToClipboard(false);
+            return;
+        }
+        if (mod && key.toLowerCase() === "x") {
+            e.preventDefault();
+            this.#copySelectionToClipboard(true);
+            return;
+        }
+        if (mod && key.toLowerCase() === "v") return;
+        if (key === "Backspace" || key === "Delete") {
+            if (e.altKey || mod) return;
+            e.preventDefault();
+            this.#handleDeleteInput(key === "Backspace");
+            return;
+        }
+        if (key === " " || key === "Spacebar") {
+            if (mod || e.altKey) return;
+            e.preventDefault();
+            this.#handleInsertInput(" ");
+            return;
+        }
+        if (key.length === 1 && /[0-9a-fA-F]/.test(key)) {
+            if (mod || e.altKey) return;
+            e.preventDefault();
+            this.#handleInsertInput(key);
+            return;
+        }
+        if (key === "Enter") {
+            e.preventDefault();
+            return;
+        }
+        const nav =
+            key.startsWith("Arrow") ||
+            key === "Home" ||
+            key === "End" ||
+            key === "PageUp" ||
+            key === "PageDown";
+        if (nav) {
+            e.preventDefault();
+            this.#moveCursorKey(key, e.shiftKey, mod);
+            return;
+        }
+        if (key === "Escape") {
+            e.preventDefault();
+            const chunk = this.#activeChunkForInput();
+            if (chunk) this.#setSelection(chunk, this.#focusDigit, this.#focusDigit);
+        }
     };
 
-    #alignPairHeight(index: number): void {
-        const ta = this.#chunks[index];
-        if (!ta) return;
-        const h = Math.max(ta.offsetHeight, 0);
-        if (!h) return;
-        const lat = this.#latin1Els[index];
-        if (lat) lat.style.minHeight = `${h}px`;
-        const addr = this.#addressEls[index];
-        if (addr) addr.style.minHeight = `${h}px`;
+    #copyTextToClipboard(text: string): void {
+        if (!text) return;
+        const ev = new CustomEvent("cwsp-hex-copy", {
+            bubbles: true,
+            composed: true,
+            cancelable: true,
+            detail: { text }
+        });
+        if (!this.dispatchEvent(ev)) return;
+        try {
+            void navigator.clipboard?.writeText?.(text)?.catch?.(() => undefined);
+        } catch {
+            /* clipboard unavailable */
+        }
+    }
+
+    #copySelectionToClipboard(cut: boolean): void {
+        const chunk = this.#activeChunkForInput();
+        if (!chunk) return;
+        const { a, b } = this.#selectionDigits(chunk);
+        if (cut && a === b) return;
+        const selected = this.selectedText();
+        const text = selected || (cut ? "" : this.value);
+        if (!text) return;
+        this.#copyTextToClipboard(text);
+        if (cut && a !== b) this.#applyDeleteBase(chunk, chunk.digits, a, b, true, true);
+    }
+
+    #requestPasteFromClipboard(): void {
+        const detail = {
+            apply: (text: string): void => {
+                this.insertText(text);
+            }
+        };
+        const ev = new CustomEvent("cwsp-hex-paste", {
+            bubbles: true,
+            composed: true,
+            cancelable: true,
+            detail
+        });
+        if (!this.dispatchEvent(ev)) return;
+        try {
+            void navigator.clipboard
+                ?.readText?.()
+                ?.then((text) => {
+                    if (text) this.insertText(text);
+                })
+                ?.catch?.(() => undefined);
+        } catch {
+            /* clipboard unavailable */
+        }
+    }
+
+    #moveCursorKey(key: string, shift: boolean, mod: boolean): void {
+        const chunk = this.#activeChunkForInput();
+        if (!chunk) return;
+        const len = chunk.digits.length;
+        const cols = Math.max(1, this.#columns);
+        const rowDigits = cols * 2;
+        const hadSelection = this.#anchorDigit !== this.#focusDigit;
+        const oldFocus = Math.max(0, Math.min(this.#focusDigit, len));
+        const rowStart = Math.floor((oldFocus >> 1) / cols) * rowDigits;
+        let focus = oldFocus;
+        if (key === "ArrowLeft") focus = Math.max(0, oldFocus - 1);
+        else if (key === "ArrowRight") focus = Math.min(len, oldFocus + 1);
+        else if (key === "ArrowUp") focus = Math.max(0, oldFocus - rowDigits);
+        else if (key === "ArrowDown") focus = Math.min(len, oldFocus + rowDigits);
+        else if (key === "Home") focus = mod ? 0 : Math.min(len, rowStart);
+        else if (key === "End") focus = mod ? len : Math.min(len, rowStart + rowDigits);
+        else if (key === "PageUp") focus = Math.max(0, oldFocus - rowDigits * 10);
+        else if (key === "PageDown") focus = Math.min(len, oldFocus + rowDigits * 10);
+        const anchor = shift ? (hadSelection ? this.#anchorDigit : oldFocus) : focus;
+        this.#setSelection(chunk, anchor, focus);
+        this.#ensureFocusVisible(chunk, focus);
+    }
+
+    #ensureFocusVisible(chunk: HexChunk, digit: number): void {
+        const scroll = this.#scroll;
+        if (!scroll) return;
+        const cell =
+            digit < chunk.digits.length
+                ? chunk.cells[digit >> 1]
+                : chunk.eofCell ?? chunk.cells[chunk.cells.length - 1];
+        if (!cell) return;
+        const cr = cell.getBoundingClientRect();
+        const sr = scroll.getBoundingClientRect();
+        if (cr.top < sr.top) scroll.scrollTop -= sr.top - cr.top;
+        else if (cr.bottom > sr.bottom) scroll.scrollTop += cr.bottom - sr.bottom;
+        if (cr.left < sr.left) scroll.scrollLeft -= sr.left - cr.left;
+        else if (cr.right > sr.right) scroll.scrollLeft += cr.right - sr.right;
+    }
+
+    #handleKeypadButton(btn: HTMLButtonElement): void {
+        const key = btn.dataset.hexKey;
+        if (key) {
+            this.#handleInsertInput(key);
+            return;
+        }
+        const action = btn.dataset.hexAction;
+        if (!action) return;
+        if (action === "left") this.#moveCursorKey("ArrowLeft", false, false);
+        else if (action === "right") this.#moveCursorKey("ArrowRight", false, false);
+        else if (action === "up") this.#moveCursorKey("ArrowUp", false, false);
+        else if (action === "down") this.#moveCursorKey("ArrowDown", false, false);
+        else if (action === "backspace") this.#handleDeleteInput(true);
+        else if (action === "delete") this.#handleDeleteInput(false);
+        else if (action === "space") this.#handleInsertInput(" ");
+        else if (action === "copy") this.#copySelectionToClipboard(false);
+        else if (action === "cut") this.#copySelectionToClipboard(true);
+        else if (action === "paste") this.#requestPasteFromClipboard();
+        else if (action === "all") this.selectAll();
+    }
+
+    #onKeypadPointerDown = (e: PointerEvent): void => {
+        const target = e.target;
+        if (!(target instanceof Element)) return;
+        const btn = target.closest(".cw-hex-editor__key") as HTMLButtonElement | null;
+        if (!btn || !this.#keypadEl?.contains(btn)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.#focusHost();
+        this.#handleKeypadButton(btn);
+    };
+
+    #onKeypadClick = (e: MouseEvent): void => {
+        if (e.detail !== 0) return;
+        const target = e.target;
+        if (!(target instanceof Element)) return;
+        const btn = target.closest(".cw-hex-editor__key") as HTMLButtonElement | null;
+        if (!btn || !this.#keypadEl?.contains(btn)) return;
+        e.preventDefault();
+        this.#focusHost();
+        this.#handleKeypadButton(btn);
+    };
+
+    #cellHit(e: PointerEvent | MouseEvent): { chunk: HexChunk; byteIndex: number; digit: number } | null {
+        const target = e.target;
+        if (!(target instanceof Element)) return null;
+        const cell = target.closest(".cw-hex-editor__byte") as HTMLElement | null;
+        if (!cell || cell.classList.contains("cw-hex-editor__byte--ghost")) return null;
+        const grid = cell.closest(".cw-hex-editor__grid") as HTMLDivElement | null;
+        if (!grid) return null;
+        const chunk = this.#chunkByEl.get(grid);
+        if (!chunk) return null;
+        const byteIndex = Number(cell.dataset.byteIndex ?? -1);
+        if (!Number.isFinite(byteIndex) || byteIndex < 0 || byteIndex >= chunk.byteCount) return null;
+        const rect = cell.getBoundingClientRect();
+        const split = this.hasAttribute("data-keypad") ? rect.width * 0.5 : rect.width / 3;
+        const nibble = e.clientX - rect.left < split ? 0 : 1;
+        return { chunk, byteIndex, digit: Math.min(chunk.digits.length, byteIndex * 2 + nibble) };
+    }
+
+    #byteHitAtPoint(clientX: number, clientY: number): { chunk: HexChunk; byteIndex: number } | null {
+        const cols = Math.max(1, this.#columns);
+        for (const chunk of this.#chunks) {
+            if (!chunk.byteCount) continue;
+            const gridRect = chunk.el.getBoundingClientRect();
+            if (clientX < gridRect.left || clientX >= gridRect.right || clientY < gridRect.top || clientY >= gridRect.bottom) {
+                continue;
+            }
+            const ref = chunk.cells[0];
+            if (!ref) continue;
+            const rr = ref.getBoundingClientRect();
+            const cellW = rr.width;
+            const cellH = rr.height;
+            if (!(cellW > 0) || !(cellH > 0)) continue;
+            const col = Math.floor((clientX - gridRect.left) / cellW);
+            const row = Math.floor((clientY - gridRect.top) / cellH);
+            if (col < 0 || col >= cols || row < 0) continue;
+            const byteIndex = row * cols + col;
+            if (byteIndex < 0 || byteIndex >= chunk.byteCount) continue;
+            return { chunk, byteIndex };
+        }
+        return null;
+    }
+
+    #selectByteRange(chunk: HexChunk, anchorByte: number, focusByte: number): void {
+        const totalBytes = chunk.byteCount;
+        if (totalBytes <= 0) {
+            this.#setSelection(chunk, 0, 0);
+            return;
+        }
+        const a = Math.max(0, Math.min(anchorByte, totalBytes - 1));
+        const b = Math.max(0, Math.min(focusByte, totalBytes - 1));
+        const lo = Math.min(a, b);
+        const hi = Math.max(a, b);
+        this.#setSelection(chunk, lo * 2, Math.min((hi + 1) * 2, chunk.digits.length));
+    }
+
+    #cancelDrag(): void {
+        const drag = this.#drag;
+        if (drag?.timer) clearTimeout(drag.timer);
+        if (drag) {
+            try {
+                this.#scroll?.releasePointerCapture?.(drag.pointerId);
+            } catch {
+                /* pointer may already be released */
+            }
+        }
+        document.removeEventListener("touchmove", this.#touchMoveGuard);
+        this.#drag = null;
+    }
+
+    #onPointerDown = (e: PointerEvent): void => {
+        if (!e.isPrimary) return;
+        const hit = this.#cellHit(e);
+        if (!hit) return;
+        this.#cancelDrag();
+        if (e.pointerType === "mouse" || e.pointerType === "pen") {
+            e.preventDefault();
+            this.#focusHost();
+            if (e.shiftKey) {
+                const current = this.#selChunk === hit.chunk ? this.#focusDigit >> 1 : hit.byteIndex;
+                this.#drag = {
+                    chunk: hit.chunk,
+                    pointerId: e.pointerId,
+                    mode: "mouse",
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    anchorDigit: current * 2,
+                    anchorByte: current,
+                    moved: true,
+                    timer: null
+                };
+                this.#selectByteRange(hit.chunk, current, hit.byteIndex);
+            } else {
+                this.#setSelection(hit.chunk, hit.digit, hit.digit);
+                this.#drag = {
+                    chunk: hit.chunk,
+                    pointerId: e.pointerId,
+                    mode: "mouse",
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    anchorDigit: hit.digit,
+                    anchorByte: hit.byteIndex,
+                    moved: false,
+                    timer: null
+                };
+            }
+            try {
+                this.#scroll?.setPointerCapture?.(e.pointerId);
+            } catch {
+                /* capture optional */
+            }
+            return;
+        }
+        const state: HexDrag = {
+            chunk: hit.chunk,
+            pointerId: e.pointerId,
+            mode: "touch-pending",
+            startX: e.clientX,
+            startY: e.clientY,
+            anchorDigit: hit.digit,
+            anchorByte: hit.byteIndex,
+            moved: false,
+            timer: null
+        };
+        this.#drag = state;
+        state.timer = setTimeout(() => {
+            if (this.#drag !== state || state.mode !== "touch-pending") return;
+            state.mode = "touch-selecting";
+            state.moved = true;
+            state.timer = null;
+            this.#focusHost();
+            this.#selectByteRange(state.chunk, state.anchorByte, state.anchorByte);
+            document.addEventListener("touchmove", this.#touchMoveGuard, { passive: false });
+            try {
+                this.#scroll?.setPointerCapture?.(state.pointerId);
+            } catch {
+                /* capture optional */
+            }
+        }, 420);
+    };
+
+    #onPointerMove = (e: PointerEvent): void => {
+        const drag = this.#drag;
+        if (!drag || drag.pointerId !== e.pointerId) return;
+        if (drag.mode === "touch-pending") {
+            if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 10) this.#cancelDrag();
+            return;
+        }
+        if (drag.mode === "mouse" && !drag.moved) {
+            if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 4) return;
+            drag.moved = true;
+        }
+        e.preventDefault();
+        const hit = this.#byteHitAtPoint(e.clientX, e.clientY);
+        if (!hit || hit.chunk !== drag.chunk) return;
+        this.#selectByteRange(drag.chunk, drag.anchorByte, hit.byteIndex);
+    };
+
+    #onPointerUp = (e: PointerEvent): void => {
+        const drag = this.#drag;
+        if (!drag || drag.pointerId !== e.pointerId) return;
+        if (drag.mode === "touch-pending") {
+            e.preventDefault();
+            if (drag.timer) clearTimeout(drag.timer);
+            this.#drag = null;
+            this.#focusHost();
+            this.#setSelection(drag.chunk, drag.anchorDigit, drag.anchorDigit);
+            return;
+        }
+        if (drag.mode === "touch-selecting") e.preventDefault();
+        this.#cancelDrag();
+    };
+
+    #onPointerCancel = (e: PointerEvent): void => {
+        if (this.#drag?.pointerId === e.pointerId) this.#cancelDrag();
+    };
+
+    #onContextMenu = (e: Event): void => {
+        const target = e.target;
+        if (target instanceof Element && target.closest(".cw-hex-editor__grid")) e.preventDefault();
+    };
+
+    #renderHeadColumns(): void {
+        const el = this.#headColsInner;
+        if (!el) return;
+        const cols = Math.max(1, this.#columns);
+        const digits = Math.max(2, (cols - 1).toString(16).length);
+        const frag = document.createDocumentFragment();
+        for (let i = 0; i < cols; i++) {
+            const label = document.createElement("span");
+            label.className = "cw-hex-editor__head-col";
+            label.textContent = i.toString(16).toUpperCase().padStart(digits, "0");
+            frag.append(label);
+        }
+        el.replaceChildren(frag);
+    }
+
+    #renderAddressChunk(addressEl: HTMLElement, startByte: number, byteCount: number): void {
+        const text = hexAddressRows(startByte, byteCount, this.#columns, this.#addrDigits);
+        addressEl.replaceChildren();
+        if (!text) return;
+        const frag = document.createDocumentFragment();
+        for (const line of text.split("\n")) {
+            const row = document.createElement("span");
+            row.className = "cw-hex-editor__address-row";
+            row.textContent = line;
+            frag.append(row);
+        }
+        addressEl.append(frag);
+    }
+
+    #refreshAddresses(): void {
+        let offset = 0;
+        for (const chunk of this.#chunks) {
+            const bytes = chunk.byteCount;
+            this.#renderAddressChunk(chunk.addressEl, offset, bytes);
+            offset += bytes;
+        }
+    }
+
+    #scheduleAddressRefresh(): void {
+        if (this.#addressRefreshRaf) return;
+        if (typeof requestAnimationFrame !== "function") {
+            this.#refreshAddresses();
+            return;
+        }
+        this.#addressRefreshRaf = requestAnimationFrame(() => {
+            this.#addressRefreshRaf = 0;
+            this.#refreshAddresses();
+        });
     }
 
     #alignPairHeights(): void {
-        const n = Math.max(this.#chunks.length, this.#latin1Els.length, this.#addressEls.length);
-        for (let i = 0; i < n; i++) this.#alignPairHeight(i);
+        const cols = Math.max(1, this.#columns);
+        for (const chunk of this.#chunks) {
+            chunk.el.style.setProperty(
+                "--hex-rows",
+                String(Math.ceil(chunk.byteCount / cols))
+            );
+            if (chunk.addressEl.style.minHeight) chunk.addressEl.style.minHeight = "";
+            if (chunk.latin1El?.style.minHeight) chunk.latin1El.style.minHeight = "";
+        }
     }
 
-    #copyScroll(from: HTMLElement, to: HTMLElement): void {
-        to.scrollTop = from.scrollTop;
-        to.scrollLeft = from.scrollLeft;
-    }
+    #fitAll = (): void => {
+        this.#alignPairHeights();
+        this.#scheduleScrollSyncUpdate();
+        this.#syncPanelsFromHex();
+        this.#syncHighlights();
+    };
 
     #syncHeadScroll(): void {
+        if (this.#scrollDrivenActive) return;
         const hex = this.#scroll;
         if (!hex || !this.#headColsInner) return;
         this.#headColsInner.style.transform = `translateX(${-hex.scrollLeft}px)`;
     }
 
-    #syncAddressesScroll(): void {
+    #syncLatin1Transforms(): void {
+        if (this.#scrollDrivenActive) return;
         const hex = this.#scroll;
-        const addr = this.#addresses;
-        if (!hex || !addr) return;
-        if (addr.scrollTop !== hex.scrollTop) addr.scrollTop = hex.scrollTop;
-    }
-
-    #syncScrollFromHex(): void {
-        const hex = this.#scroll;
-        const lat = this.#latin1;
-        this.#syncAddressesScroll();
-        this.#syncHeadScroll();
-        if (!hex || !lat || !this.hasAttribute("data-latin1") || this.#syncingScroll) return;
-        this.#syncingScroll = true;
-        this.#copyScroll(hex, lat);
-        this.#syncingScroll = false;
+        if (!hex) return;
+        if (this.#latin1X) this.#latin1X.style.transform = `translateX(${-hex.scrollLeft}px)`;
+        if (this.#latin1Y) this.#latin1Y.style.transform = `translateY(${-hex.scrollTop}px)`;
     }
 
     #syncPanelsFromHex(): void {
-        this.#syncAddressesScroll();
+        if (this.#scrollDrivenActive) return;
         this.#syncHeadScroll();
-        const hex = this.#scroll;
-        const lat = this.#latin1;
-        if (!hex || !lat || !this.hasAttribute("data-latin1") || this.#syncingScroll) return;
-        this.#syncingScroll = true;
-        this.#copyScroll(hex, lat);
-        this.#syncingScroll = false;
+        this.#syncLatin1Transforms();
     }
 
     #onHexScroll = (): void => {
         this.#syncPanelsFromHex();
     };
 
-    #onLatin1Scroll = (): void => {
+    #onLatin1Wheel = (e: WheelEvent): void => {
         const hex = this.#scroll;
-        const lat = this.#latin1;
-        if (this.#syncingScroll || !hex || !lat) return;
-        this.#syncingScroll = true;
-        hex.scrollTop = lat.scrollTop;
-        if (hex.scrollLeft !== lat.scrollLeft) hex.scrollLeft = lat.scrollLeft;
-        this.#syncingScroll = false;
-        this.#syncPanelsFromHex();
+        if (!hex) return;
+        e.preventDefault();
+        hex.scrollTop += e.deltaY;
+        hex.scrollLeft += e.deltaX;
     };
 
-    #bindChunk(ta: HTMLTextAreaElement): void {
-        ta.className = "cw-hex-editor__input";
-        ta.spellcheck = false;
-        ta.setAttribute("autocapitalize", "off");
-        ta.setAttribute("autocorrect", "off");
-        ta.setAttribute("autocomplete", "off");
-        ta.setAttribute("wrap", "off");
-        ta.addEventListener("beforeinput", this.#onBeforeInput);
-        ta.addEventListener("paste", this.#onPaste);
-        ta.addEventListener("dragover", (e) => e.preventDefault());
-        ta.addEventListener("drop", (e) => {
-            e.preventDefault();
-            const data = sanitizeHexDraft(e.dataTransfer?.getData("text") || "");
-            if (data) this.#insertSanitized(data, ta);
+    #scheduleScrollSyncUpdate(): void {
+        if (typeof requestAnimationFrame !== "function") {
+            this.#updateScrollDrivenSync();
+            return;
+        }
+        if (this.#scrollSyncRaf) return;
+        this.#scrollSyncRaf = requestAnimationFrame(() => {
+            this.#scrollSyncRaf = 0;
+            this.#updateScrollDrivenSync();
         });
-        ta.addEventListener("input", () => {
-            if (this.#painting) return;
-            this.#dirty = true;
-            this.#rewriteLive(ta);
-        });
-        ta.addEventListener("blur", this.#onBlur);
-        ta.addEventListener("select", () => this.#syncLatin1Sel());
-        ta.addEventListener("keyup", this.#onHexSelection);
-        ta.addEventListener("pointerup", () => this.#syncLatin1Sel());
     }
 
-    #addChunk(text: string, startByte = 0): HTMLTextAreaElement {
-        const ta = document.createElement("textarea");
-        this.#bindChunk(ta);
-        ta.value = text;
-        this.#stampChunk(ta);
-        this.#scroll?.append(ta);
-        this.#chunks.push(ta);
-        const byteCount = Number(ta.dataset.bytes || 0) || 0;
-        this.#appendAddressChunk(startByte, byteCount);
-        this.#fitChunk(ta);
-        return ta;
+    #ensureScrollAnim(target: HTMLElement, axis: "x" | "y"): Animation | null {
+        const existing = this.#scrollAnims.get(target);
+        if (existing) return existing.anim;
+        const scroll = this.#scroll;
+        const ScrollTimelineCtor = (globalThis as unknown as { ScrollTimeline?: new (opts: { source: Element; axis: string }) => AnimationTimeline }).ScrollTimeline;
+        if (!scroll || typeof ScrollTimelineCtor !== "function") return null;
+        const timeline = new ScrollTimelineCtor({ source: scroll, axis });
+        const frames =
+            axis === "x"
+                ? [{ transform: "translateX(0px)" }, { transform: "translateX(0px)" }]
+                : [{ transform: "translateY(0px)" }, { transform: "translateY(0px)" }];
+        const anim = (target as HTMLElement & { animate: (k: Keyframe[], o: KeyframeAnimationOptions) => Animation }).animate(
+            frames,
+            { timeline, fill: "both", easing: "linear" } as KeyframeAnimationOptions
+        );
+        this.#scrollAnims.set(target, { anim, axis });
+        return anim;
+    }
+
+    #setScrollAnimRange(target: HTMLElement, axis: "x" | "y", max: number): void {
+        const rec = this.#scrollAnims.get(target);
+        if (!rec) return;
+        const frames =
+            axis === "x"
+                ? [{ transform: "translateX(0px)" }, { transform: `translateX(${-max}px)` }]
+                : [{ transform: "translateY(0px)" }, { transform: `translateY(${-max}px)` }];
+        const effect = rec.anim.effect as KeyframeEffect | null;
+        if (effect && typeof effect.setKeyframes === "function") effect.setKeyframes(frames);
+    }
+
+    #updateScrollDrivenSync(): void {
+        const scroll = this.#scroll;
+        if (!scroll) return;
+        const maxX = Math.max(0, scroll.scrollWidth - scroll.clientWidth);
+        const maxY = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
+        const hasTimeline = typeof (globalThis as unknown as { ScrollTimeline?: unknown }).ScrollTimeline === "function";
+        if (hasTimeline) {
+            this.#scrollDrivenActive = true;
+            const targets: Array<[HTMLElement | null, "x" | "y", number]> = [
+                [this.#headColsInner, "x", maxX],
+                [this.#latin1X, "x", maxX],
+                [this.#latin1Y, "y", maxY]
+            ];
+            for (const [target, axis, max] of targets) {
+                if (!target) continue;
+                if (!this.#scrollAnims.has(target)) target.style.transform = "";
+                if (!this.#ensureScrollAnim(target, axis)) continue;
+                this.#setScrollAnimRange(target, axis, max);
+            }
+            return;
+        }
+        this.#scrollDrivenActive = false;
+        for (const { anim } of this.#scrollAnims.values()) anim.cancel();
+        this.#scrollAnims.clear();
+        this.#syncPanelsFromHex();
     }
 
     #clearChunks(): void {
-        if (this.#scroll) this.#scroll.replaceChildren();
-        if (this.#addresses) this.#addresses.replaceChildren();
+        this.#cancelDrag();
+        for (const chunk of this.#chunks) {
+            chunk.wrap.remove();
+            chunk.latin1El?.remove();
+        }
         this.#chunks = [];
-        this.#addressEls = [];
+        this.#chunkByEl = new WeakMap();
+        this.#selChunk = null;
+        this.#anchorDigit = 0;
+        this.#focusDigit = 0;
+        this.#highlightedChunk = null;
+        this.#latin1HighlightChunk = null;
+        (this.#latin1Y ?? this.#latin1)?.replaceChildren();
         if (this.#addressRefreshRaf) {
             cancelAnimationFrame(this.#addressRefreshRaf);
             this.#addressRefreshRaf = 0;
-        }
-    }
-
-    #replaceChunks(texts: string[]): void {
-        this.#clearChunks();
-        const parts = texts.length ? texts : [""];
-        let start = 0;
-        for (const text of parts) {
-            const ta = this.#addChunk(text, start);
-            start += Number(ta.dataset.bytes || 0) || 0;
         }
     }
 
@@ -758,13 +1320,13 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.toggleAttribute("data-loading", true);
         this.setAttribute("aria-busy", "true");
         this.#addrDigits = addressDigitsForLength(bytes.length);
-        if (this.#headColsInner) this.#headColsInner.textContent = hexColumnHeader(this.#columns);
-        this.#resetLatin1();
-        this.#paintedOriginEnd = 0;
+        this.style.setProperty("--addr-chars", String(Math.max(6, this.#addrDigits)));
+        this.#renderHeadColumns();
         this.#clearChunks();
+        this.#paintedOriginEnd = 0;
 
         if (!bytes.length) {
-            this.#addChunk("", 0);
+            this.#createChunk("", 0);
             this.#finishPaint(gen);
             return;
         }
@@ -774,9 +1336,9 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         const chunkTarget = Math.max(cols, Math.floor(HEX_PAINT_CHUNK_BYTES / cols) * cols);
         const syncAll = bytes.length <= HEX_PAINT_SYNC_MAX_BYTES;
         const paintSlice = (start: number, end: number): void => {
-            this.#addChunk(bytesToHexRowsSlice(bytes, start, end, cols), start);
+            const digits = this.#digitsFromBytesSlice(bytes, start, end);
+            this.#createChunk(digits, start);
             this.#paintedOriginEnd = end;
-            if (this.hasAttribute("data-latin1")) this.#appendLatin1Slice(bytes, start, end);
         };
 
         const first = syncAll ? bytes.length : Math.min(bytes.length, firstTarget);
@@ -802,7 +1364,8 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.#loading = false;
         this.toggleAttribute("data-loading", false);
         this.removeAttribute("aria-busy");
-        this.#fitAll();
+        this.#refreshAddresses();
+        this.#alignPairHeights();
         const pending = this.#pendingScrollRestore;
         if (pending) {
             this.#pendingScrollRestore = null;
@@ -810,11 +1373,14 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
                 this.#scroll.scrollTop = pending.top;
                 this.#scroll.scrollLeft = pending.left;
             }
-            this.#syncPanelsFromHex();
         }
+        this.#scheduleScrollSyncUpdate();
+        this.#syncPanelsFromHex();
+        this.#syncHighlights();
     }
 
-    #ensureTree(): HTMLTextAreaElement {
+    #ensureTree(): void {
+        this.#bindHost();
         this.toggleAttribute("data-hex-target", true);
         this.classList.add("markdown-viewer-hex");
         if (!this.hasAttribute("aria-label")) this.setAttribute("aria-label", "Hex content");
@@ -823,6 +1389,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         if (!this.#scroll || !shadow.contains(this.#scroll)) {
             this.#scrollGuard?.unbind();
             this.#scrollGuard = null;
+            this.style.setProperty("--hex-cols", String(this.#columns));
             const style = document.createElement("style");
             style.textContent = hexEditorShadowCss();
 
@@ -838,26 +1405,41 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             headCols.className = "cw-hex-editor__head-cols";
             const headColsInner = document.createElement("div");
             headColsInner.className = "cw-hex-editor__head-cols-inner";
-            headColsInner.textContent = hexColumnHeader(this.#columns);
             headCols.append(headColsInner);
             const headAscii = document.createElement("div");
             headAscii.className = "cw-hex-editor__head-ascii";
             headAscii.textContent = "ASCII";
             head.append(headAddr, headCols, headAscii);
 
-            const addresses = document.createElement("pre");
-            addresses.className = "cw-hex-editor__addresses";
-            addresses.setAttribute("aria-hidden", "true");
-
             const scroll = document.createElement("div");
             scroll.className = "cw-hex-editor__scroll";
             scroll.setAttribute("data-ime-scroll-guard", "");
+            scroll.addEventListener("scroll", this.#onHexScroll, { passive: true });
+            scroll.addEventListener("pointerdown", this.#onPointerDown);
+            scroll.addEventListener("pointermove", this.#onPointerMove);
+            scroll.addEventListener("pointerup", this.#onPointerUp);
+            scroll.addEventListener("pointercancel", this.#onPointerCancel);
+            scroll.addEventListener("contextmenu", this.#onContextMenu);
+            scroll.addEventListener("mousedown", (e) => {
+                const target = e.target;
+                if (target instanceof Element && target.closest(".cw-hex-editor__grid")) e.preventDefault();
+            });
+            scroll.addEventListener("click", (e) => {
+                const target = e.target;
+                if (target instanceof Element && target.closest(".cw-hex-editor__grid")) e.preventDefault();
+            });
+
             const latin1 = document.createElement("pre");
             latin1.className = "cw-hex-editor__latin1";
             latin1.setAttribute("data-ime-scroll-guard", "");
             latin1.setAttribute("aria-label", "Text preview");
-            scroll.addEventListener("scroll", this.#onHexScroll, { passive: true });
-            latin1.addEventListener("scroll", this.#onLatin1Scroll, { passive: true });
+            const latin1X = document.createElement("div");
+            latin1X.className = "cw-hex-editor__latin1-shift";
+            const latin1Y = document.createElement("div");
+            latin1Y.className = "cw-hex-editor__latin1-shift";
+            latin1X.append(latin1Y);
+            latin1.append(latin1X);
+            latin1.addEventListener("wheel", this.#onLatin1Wheel, { passive: false });
 
             const bar = document.createElement("div");
             bar.className = "cw-hex-editor__bar";
@@ -902,28 +1484,67 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             toggle.textContent = "ASCII off";
             toggle.addEventListener("click", this.#toggleLatin1);
 
+            const keypad = document.createElement("div");
+            keypad.className = "cw-hex-editor__keypad";
+            keypad.setAttribute("role", "group");
+            keypad.setAttribute("aria-label", "Hex keypad");
+            const addKey = (label: string, hexKey?: string, action?: string, wide = false): void => {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "cw-hex-editor__key";
+                btn.textContent = label;
+                if (hexKey !== undefined) btn.dataset.hexKey = hexKey;
+                if (action !== undefined) {
+                    btn.dataset.hexAction = action;
+                    btn.classList.add("cw-hex-editor__key--action");
+                }
+                if (wide) btn.classList.add("cw-hex-editor__key--wide");
+                keypad.append(btn);
+            };
+            for (const d of "0123456789ABCDEF") addKey(d, d);
+            addKey("\u2190", undefined, "left");
+            addKey("\u2192", undefined, "right");
+            addKey("\u2191", undefined, "up");
+            addKey("\u2193", undefined, "down");
+            addKey("\u232B", undefined, "backspace");
+            addKey("Del", undefined, "delete");
+            addKey("+00", undefined, "space", true);
+            addKey("Cut", undefined, "cut", true);
+            addKey("Copy", undefined, "copy", true);
+            addKey("Paste", undefined, "paste", true);
+            addKey("All", undefined, "all", true);
+            keypad.addEventListener("pointerdown", this.#onKeypadPointerDown);
+            keypad.addEventListener("click", this.#onKeypadClick);
+
             bar.append(colsLabel, encLabel, toggle);
-            wrap.append(head, addresses, scroll, latin1, bar);
+            wrap.append(head, scroll, latin1, bar, keypad);
             shadow.replaceChildren(style, wrap);
 
-            this.#addresses = addresses;
             this.#headColsInner = headColsInner;
+            this.#renderHeadColumns();
             this.#scroll = scroll;
             this.#latin1 = latin1;
+            this.#latin1X = latin1X;
+            this.#latin1Y = latin1Y;
             this.#toggle = toggle;
             this.#columnsSelect = colsSelect;
             this.#encodingSelect = encSelect;
+            this.#keypadEl = keypad;
             this.#chunks = [];
-            this.#addressEls = [];
+            this.#chunkByEl = new WeakMap();
+            this.#selChunk = null;
             if (isWideHexViewport()) this.setAttribute("data-latin1", "");
+            if (shouldShowHexKeypad()) this.setAttribute("data-keypad", "on");
+            else this.removeAttribute("data-keypad");
+            if (!this.hasAttribute("tabindex")) this.setAttribute("tabindex", "-1");
+            this.style.setProperty("--addr-chars", String(Math.max(6, this.#addrDigits)));
             this.#syncControls();
-            this.#addChunk("", 0);
             if (typeof ResizeObserver === "function") {
                 this.#resize = new ResizeObserver(this.#fitAll);
                 this.#resize.observe(scroll);
             }
+            this.#scheduleScrollSyncUpdate();
         }
-        return this.#chunks[0]!;
     }
 }
 
