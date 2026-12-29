@@ -439,67 +439,9 @@
         display: none !important;
     }
     
+    /* WHY: mobile Home lives in the Speed Dial sidebar rail; no floating FAB over windows. */
     .env-shell-chrome:not([data-desktop]) .env-shell-taskbar ui-task[data-env-home] {
-        position: absolute;
-        top: auto;
-        left: auto;
-        right: calc(0.7rem + env(safe-area-inset-right, 0px));
-        bottom: 0.22rem;
-        min-inline-size: 2.5rem;
-        min-block-size: 2.5rem;
-        padding: 0;
-        margin: 0;
-        border-radius: 999px;
-        z-index: 6;
-        pointer-events: auto;
-        background: color-mix(
-            in oklab,
-            var(--color-surface-container-high, --u2-color-mod(var(--base-color, #5a9ec8), 980)) 88%,
-            transparent
-        );
-        box-shadow: 0 6px 20px -8px color-mix(in oklab, #000 45%, transparent);
-        touch-action: manipulation;
-        -webkit-user-select: none;
-        user-select: none;
-    }
-    
-    /* Icon-only Home (hide task title label). */
-    .env-shell-chrome:not([data-desktop]) .env-shell-taskbar ui-task[data-env-home]::part(title) {
         display: none !important;
-    }
-    
-    .env-shell-chrome:not([data-desktop]) .env-shell-taskbar ui-task[data-env-home]::part(icon) {
-        inline-size: 1.7rem;
-        block-size: 1.7rem;
-        min-inline-size: 1.7rem;
-        min-block-size: 1.7rem;
-    }
-    
-    /* Prefer Phosphor glyph; letter fallback is last resort (was wrongly showing "U"). */
-    .env-shell-chrome:not([data-desktop]) .env-shell-taskbar ui-task[data-env-home]::part(glyph) {
-        inline-size: 100%;
-        block-size: 100%;
-        --icon-padding: 0.1rem;
-        --icon-size: 100%;
-        opacity: 1;
-    }
-    
-    .env-shell-chrome:not([data-desktop]) .env-shell-taskbar ui-task[data-env-home]::part(letter) {
-        opacity: 0;
-    }
-    
-    .env-shell-chrome:not([data-desktop]) .env-shell-taskbar ui-task[data-env-home]:hover,
-    .env-shell-chrome:not([data-desktop]) .env-shell-taskbar ui-task[data-env-home]:active {
-        background: color-mix(in oklch, #fff 10%, transparent);
-        color: --u2-contrast-color(inherit(background-color));
-    }
-    
-    .env-shell-chrome:not([data-desktop]) .env-shell-taskbar ui-task[data-env-home][data-env-active="true"],
-    .env-shell-chrome:not([data-desktop]) .env-shell-taskbar ui-task[data-env-home][data-active],
-    .env-shell-chrome:not([data-desktop]) .env-shell-taskbar ui-task[data-env-home][data-focus] {
-        background: color-mix(in oklch, #fff 8%, transparent);
-        color: --u2-contrast-color(inherit(background-color));
-        /*box-shadow: inset 0 -2px 0 #60cdff;*/
     }
     
     /*

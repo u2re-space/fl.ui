@@ -125,6 +125,8 @@ const rememberEnter = (el: Element, animations: Animation[]): void => {
 
 export type ElementEnterOptions = {
     duration?: number;
+    /** Optional bottom-sheet slide start, e.g. "0px 100%". */
+    translateFrom?: string;
 };
 
 /** Play the shared appear animation (opacity + subtle scale) for windows/menus/popups. */
@@ -140,16 +142,14 @@ export const startElementEnter = (
     const duration = Math.max(1, options.duration ?? UI_APPEAR_MS);
     const easing = "cubic-bezier(0.22, 1, 0.36, 1)";
     const animations: Animation[] = [];
+    const from: Keyframe = { opacity: 0, scale: "0.97" };
+    const to: Keyframe = { opacity: 1, scale: "1" };
+    if (options.translateFrom) {
+        from.translate = options.translateFrom;
+        to.translate = "0px 0px";
+    }
     try {
-        animations.push(
-            el.animate(
-                [
-                    { opacity: 0, scale: "0.97" },
-                    { opacity: 1, scale: "1" },
-                ],
-                { duration, easing, fill: "none" }
-            )
-        );
+        animations.push(el.animate([from, to], { duration, easing, fill: "none" }));
     } catch {
         try {
             animations.push(el.animate([{ opacity: 0 }, { opacity: 1 }], { duration, easing, fill: "none" }));
@@ -203,11 +203,12 @@ export const startDialogEnter = (dialog: HTMLDialogElement, options: ElementEnte
     return true;
 };
 
-type VisualState = { opacity: number; scale: number };
+type VisualState = { opacity: number; scale: number; translate: string };
 
 const readVisualState = (el: HTMLElement): VisualState => {
     let opacity = 1;
     let scale = 1;
+    let translate = "0px 0px";
     try {
         const cs = getComputedStyle(el);
         const o = Number.parseFloat(cs.opacity || "1");
@@ -217,35 +218,47 @@ const readVisualState = (el: HTMLElement): VisualState => {
             const parsed = Number.parseFloat(s);
             if (Number.isFinite(parsed) && parsed > 0) scale = parsed;
         }
+        if (cs.translate && cs.translate !== "none") translate = cs.translate;
     } catch {
         /* ignore */
     }
-    return { opacity, scale };
+    return { opacity, scale, translate };
+};
+
+type FadeOptions = {
+    duration?: number;
+    translateTo?: string;
 };
 
 const playFade = (
     el: HTMLElement,
-    initial: VisualState = readVisualState(el)
+    initial: VisualState = readVisualState(el),
+    options: FadeOptions = {}
 ): { animation: Animation | null; settled: Promise<void> } => {
     if (prefersReducedMotion(el) || typeof el.animate !== "function") {
         return { animation: null, settled: Promise.resolve() };
     }
     const from = initial.opacity;
     const fromScale = initial.scale;
+    const duration = Math.max(1, options.duration ?? UI_EXIT_MS);
     let animation: Animation | null = null;
+    const fromFrame: Keyframe = { opacity: from, scale: String(fromScale) };
+    const toFrame: Keyframe = { opacity: 0, scale: "0.98" };
+    if (options.translateTo) {
+        fromFrame.translate = initial.translate || "0px 0px";
+        toFrame.translate = options.translateTo;
+    }
     try {
-        animation = el.animate(
-            [
-                { opacity: from, scale: String(fromScale) },
-                { opacity: 0, scale: "0.98" },
-            ],
-            { duration: UI_EXIT_MS, easing: "ease", fill: "forwards" }
-        );
+        animation = el.animate([fromFrame, toFrame], {
+            duration,
+            easing: "ease",
+            fill: "forwards",
+        });
         exitAnimations.set(el, animation);
     } catch {
         try {
             animation = el.animate([{ opacity: from }, { opacity: 0 }], {
-                duration: UI_EXIT_MS,
+                duration,
                 easing: "ease",
                 fill: "forwards",
             });
@@ -257,7 +270,7 @@ const playFade = (
     if (!animation) return { animation: null, settled: Promise.resolve() };
     let timer = 0;
     const watchdog = new Promise<void>((resolve) => {
-        timer = globalThis.setTimeout(resolve, UI_EXIT_MS + 240) as unknown as number;
+        timer = globalThis.setTimeout(resolve, duration + 240) as unknown as number;
     });
     const settled = Promise.race([
         Promise.resolve(animation.finished).catch(() => undefined),
@@ -284,6 +297,9 @@ export const cancelElementExit = (el: Element): void => {
 
 export type ElementExitOptions = {
     motion?: unknown;
+    duration?: number;
+    /** Optional bottom-sheet slide end, e.g. "0px 100%". */
+    translateTo?: string;
     onFinished?: () => void;
     onCancelled?: () => void;
 };
@@ -308,7 +324,10 @@ export const startElementExit = async (
         return true;
     }
     lockInert(el);
-    const { settled } = playFade(el as HTMLElement, initial);
+    const { settled } = playFade(el as HTMLElement, initial, {
+        duration: options.duration,
+        translateTo: options.translateTo,
+    });
     await settled;
     if (!current()) return false;
     /*

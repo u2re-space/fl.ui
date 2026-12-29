@@ -11,10 +11,18 @@ import { closeCalendarFlyout, toggleCalendarFlyout } from "fl-ui/navigation/cale
 import { toggleQuickSettingsFlyout } from "fl-ui/navigation/settings/QuickSettings";
 import { getSpeedDialViewOpener } from "./view-opener";
 import { bindRailItemMenu } from "./rail-menu";
+import {
+    bindRailToggleContrast,
+    bindSpeedDialRailExclusive,
+    clearOtherSpeedDialRailOpenKey,
+    notifySpeedDialRailOpen,
+    resolveSpeedDialRailHost,
+    SPEED_DIAL_RAIL_OPEN_KEYS
+} from "./rail-host";
 import { openSidebarTarget } from "./sidebar-open";
 import { applyTilesLockedAttr, isTilesLocked, setTilesLocked, TILES_LOCKED_EVENT } from "./tiles-lock";
 
-const RAIL_OPEN_KEY = "cw::workspace::speed-dial::chrome-rail-open";
+const RAIL_OPEN_KEY = SPEED_DIAL_RAIL_OPEN_KEYS.chrome;
 
 export const isChromeRailOpen = (): boolean => {
     try {
@@ -55,11 +63,13 @@ const railActions = (locked: boolean): RailAction[] => [
 
 /** Mount collapsible left chrome rail into the Speed Dial root. */
 export function mountChromeRail(host: HTMLElement): () => void {
-    if (!host || host.querySelector(".speed-dial-chrome-rail")) {
+    const railHost = host ? resolveSpeedDialRailHost(host) : null;
+    if (!host || !railHost || railHost.querySelector(".speed-dial-chrome-rail")) {
         return () => undefined;
     }
 
     let open = isChromeRailOpen();
+    if (open) clearOtherSpeedDialRailOpenKey("chrome");
     let locked = isTilesLocked();
     const rail = document.createElement("aside");
     rail.className = "speed-dial-chrome-rail";
@@ -122,6 +132,9 @@ export function mountChromeRail(host: HTMLElement): () => void {
                     return;
                 }
                 if (entry.openView) {
+                    /* WHY: drawer-style rail closes after launching a view. */
+                    open = false;
+                    syncOpen();
                     openSidebarTarget(entry.openView, {
                         kind: "apps",
                         openEmbedded: runOpenView,
@@ -166,13 +179,20 @@ export function mountChromeRail(host: HTMLElement): () => void {
         ev.preventDefault();
         ev.stopPropagation();
         open = !open;
+        if (open) notifySpeedDialRailOpen("chrome");
         syncOpen();
     });
 
     syncOpen();
     syncLock();
     rail.append(toggle, panel);
-    host.append(rail);
+    railHost.append(rail);
+    const disposeContrast = bindRailToggleContrast(rail, toggle);
+    const disposeExclusive = bindSpeedDialRailExclusive("chrome", () => {
+        if (!open) return;
+        open = false;
+        syncOpen();
+    });
 
     const isRailKeepOpenTarget = (ev: Event): boolean => {
         const path =
@@ -204,6 +224,8 @@ export function mountChromeRail(host: HTMLElement): () => void {
     window.addEventListener(TILES_LOCKED_EVENT, syncLock);
 
     return () => {
+        disposeExclusive();
+        disposeContrast();
         document.removeEventListener("pointerdown", onDocPointer, { capture: true } as EventListenerOptions);
         window.removeEventListener(TILES_LOCKED_EVENT, syncLock);
         rail.remove();

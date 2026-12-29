@@ -7,6 +7,14 @@
 
 import { getSpeedDialActionRegistry } from "./action-registry";
 import { bindRailItemMenu } from "./rail-menu";
+import {
+    bindRailToggleContrast,
+    bindSpeedDialRailExclusive,
+    clearOtherSpeedDialRailOpenKey,
+    notifySpeedDialRailOpen,
+    resolveSpeedDialRailHost,
+    SPEED_DIAL_RAIL_OPEN_KEYS
+} from "./rail-host";
 import { openSidebarTarget } from "./sidebar-open";
 import {
     NAVIGATION_SHORTCUTS,
@@ -16,7 +24,7 @@ import {
 } from "./launcher-state";
 import { getSpeedDialViewOpener } from "./view-opener";
 
-const RAIL_OPEN_KEY = "cw::workspace::speed-dial::core-rail-open";
+const RAIL_OPEN_KEY = SPEED_DIAL_RAIL_OPEN_KEYS.core;
 /** Views that belong on the rail — not the freeform Speed Dial grid. */
 export const CORE_RAIL_VIEWS = ["apps", "explorer", "settings", "viewer"] as const;
 
@@ -36,7 +44,8 @@ export const getCoreRailEntries = (): Array<{ view: string; label: string; icon:
                 { view: "viewer", label: "Documents", icon: "books" },
                 { view: "workcenter", label: "Process", icon: "magic-wand" },
                 { view: "network", label: "Transfer", icon: "drone" },
-                { view: "settings", label: "Settings", icon: "gear-six" }
+                { view: "settings", label: "Settings", icon: "gear-six" },
+                { view: "home", label: "Home", icon: "house-line" }
             ];
         }
     } catch {
@@ -77,15 +86,30 @@ export const migrateCoreViewShortcutsOffGrid = (): void => {
 };
 
 const runCoreView = (view: string): void => {
+    if (view === "home") {
+        const home = (globalThis as {
+            __CWSP_LAUNCHER_HOME__?: { goHome?: () => void };
+            __CWSP_LAUNCHER_HOME_HOOKS_V1__?: { navigateHome?: () => void };
+        });
+        if (typeof home.__CWSP_LAUNCHER_HOME__?.goHome === "function") {
+            home.__CWSP_LAUNCHER_HOME__.goHome();
+            return;
+        }
+        if (typeof home.__CWSP_LAUNCHER_HOME_HOOKS_V1__?.navigateHome === "function") {
+            home.__CWSP_LAUNCHER_HOME_HOOKS_V1__.navigateHome();
+        }
+        return;
+    }
     if (view === "apps") {
         const home = (globalThis as { __CWSP_LAUNCHER_HOME__?: { openAppMenu?: () => void; openAppMenuPage?: () => void } })
             .__CWSP_LAUNCHER_HOME__;
-        if (typeof home?.openAppMenuPage === "function") {
-            home.openAppMenuPage();
-            return;
-        }
+        /* WHY: Apps rail opens the floating/bottom-sheet app menu, not the full-screen page. */
         if (typeof home?.openAppMenu === "function") {
             home.openAppMenu();
+            return;
+        }
+        if (typeof home?.openAppMenuPage === "function") {
+            home.openAppMenuPage();
             return;
         }
     }
@@ -115,12 +139,14 @@ const runCoreViewInProcess = (view: string): void => {
 
 /** Mount collapsible right rail into the Speed Dial root. */
 export function mountCoreRail(host: HTMLElement): () => void {
-    if (!host || host.querySelector(".speed-dial-core-rail")) {
+    const railHost = host ? resolveSpeedDialRailHost(host) : null;
+    if (!host || !railHost || railHost.querySelector(".speed-dial-core-rail")) {
         return () => undefined;
     }
     migrateCoreViewShortcutsOffGrid();
 
     let open = isCoreRailOpen();
+    if (open) clearOtherSpeedDialRailOpenKey("core");
     const rail = document.createElement("aside");
     rail.className = "speed-dial-core-rail";
     rail.setAttribute("aria-label", "Native apps");
@@ -153,6 +179,9 @@ export function mountCoreRail(host: HTMLElement): () => void {
             btn.addEventListener("click", (ev) => {
                 ev.preventDefault();
                 ev.stopPropagation();
+                /* WHY: drawer-style rail closes after launching a target (Settings, Apps, …). */
+                open = false;
+                syncOpen();
                 runCoreView(entry.view);
             });
             bindRailItemMenu(btn, {
@@ -177,12 +206,19 @@ export function mountCoreRail(host: HTMLElement): () => void {
         ev.preventDefault();
         ev.stopPropagation();
         open = !open;
+        if (open) notifySpeedDialRailOpen("core");
         syncOpen();
     });
 
     syncOpen();
     rail.append(toggle, panel);
-    host.append(rail);
+    railHost.append(rail);
+    const disposeContrast = bindRailToggleContrast(rail, toggle);
+    const disposeExclusive = bindSpeedDialRailExclusive("core", () => {
+        if (!open) return;
+        open = false;
+        syncOpen();
+    });
 
     const isRailKeepOpenTarget = (ev: Event): boolean => {
         const path =
@@ -213,6 +249,8 @@ export function mountCoreRail(host: HTMLElement): () => void {
     document.addEventListener("pointerdown", onDocPointer, { capture: true });
 
     return () => {
+        disposeExclusive();
+        disposeContrast();
         document.removeEventListener("pointerdown", onDocPointer, { capture: true } as EventListenerOptions);
         rail.remove();
     };

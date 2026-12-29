@@ -68,7 +68,8 @@
         position: fixed;
         inset-block: 12%;
         inset-inline-end: 0;
-        z-index: 6;
+        /* WHY: above app menu (chrome+4) and managed windows; below overlays (chrome flyouts). */
+        z-index: calc(var(--env-z-shell-chrome, 2147483000) + 5);
         display: flex;
         flex-direction: row;
         align-items: stretch;
@@ -79,39 +80,70 @@
         border: none 0px transparent;
         outline: none 0px transparent;
         color: var(--sd-rail-ink);
+        transform: translateX(calc(100% - 2.6rem - 0.35rem));
+        transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+
+    .speed-dial-core-rail[data-open] {
+        transform: translateX(0);
     }
 
     .speed-dial-core-rail__toggle {
         pointer-events: auto;
         align-self: center;
+        position: relative;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        inline-size: 1.65rem;
+        inline-size: 2.6rem;
         block-size: 2.6rem;
         margin: 0;
         padding: 0;
-        //border: 1px solid color-mix(in oklab, CanvasText 18%, transparent);
-        border: 0px none transparent;
-        border-inline-end: none;
-        border-radius: 10px 0 0 10px;
-        background: transparent;//color-mix(in oklab, Canvas 78%, transparent);
-        color: color-mix(in oklab, var(--sd-rail-ink) 78%, transparent);
-        --icon-color: color-mix(in oklab, var(--sd-rail-ink) 78%, transparent);
-        /*backdrop-filter: blur(10px);
-        -webkit-backdrop-filter: blur(10px);*/
+        border: 0 none transparent;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--sd-rail-toggle-ink, var(--sd-rail-ink));
+        --icon-color: var(--sd-rail-toggle-ink, var(--sd-rail-ink));
         cursor: pointer;
     }
 
+    .speed-dial-core-rail__toggle::before,
+    .speed-dial-chrome-rail__toggle::before {
+        content: "";
+        position: absolute;
+        inline-size: 1.9rem;
+        block-size: 1.9rem;
+        border-radius: 999px;
+        background: transparent;
+        pointer-events: none;
+        transition: background-color 140ms ease;
+    }
+
+    .speed-dial-core-rail__toggle:hover::before,
+    .speed-dial-core-rail__toggle:active::before,
+    .speed-dial-core-rail__toggle:focus-visible::before,
+    .speed-dial-chrome-rail__toggle:hover::before,
+    .speed-dial-chrome-rail__toggle:active::before,
+    .speed-dial-chrome-rail__toggle:focus-visible::before {
+        background: color-mix(
+            in oklab,
+            var(--sd-rail-toggle-ink, var(--sd-rail-ink)) 18%,
+            transparent
+        );
+    }
+
     .speed-dial-core-rail__toggle ui-icon {
+        position: relative;
+        z-index: 1;
         --icon-size: 1.1rem;
-        --icon-color: color-mix(in oklab, var(--sd-rail-ink) 78%, transparent);
+        --icon-color: var(--sd-rail-toggle-ink, var(--sd-rail-ink));
         pointer-events: none;
     }
 
     .speed-dial-core-rail__panel {
-        pointer-events: auto;
-        display: none;
+        pointer-events: none;
+        visibility: hidden;
+        display: flex;
         flex-direction: column;
         gap: 0.45rem;
         padding: 0.55rem 0.45rem;
@@ -128,10 +160,13 @@
         backdrop-filter: blur(14px);
         -webkit-backdrop-filter: blur(14px);
         color: var(--sd-rail-ink);
+        transition: visibility 0s linear 220ms;
     }
 
     .speed-dial-core-rail[data-open] .speed-dial-core-rail__panel {
-        display: flex;
+        pointer-events: auto;
+        visibility: visible;
+        transition-delay: 0s;
     }
 
     .speed-dial-core-rail__item {
@@ -156,6 +191,11 @@
         outline: none;
     }
 
+    /* WHY: Home action sits pinned at the bottom inside the right sidebar/rail. */
+    .speed-dial-core-rail__item[data-view="home"] {
+        margin-block-start: auto;
+    }
+
     .speed-dial-core-rail__item ui-icon {
         --icon-size: 1.55rem;
         --icon-color: var(--sd-rail-ink);
@@ -169,7 +209,7 @@
         position: fixed;
         inset-block: 12%;
         inset-inline-start: 0;
-        z-index: 6;
+        z-index: calc(var(--env-z-shell-chrome, 2147483000) + 5);
         display: flex;
         flex-direction: row-reverse;
         align-items: stretch;
@@ -180,35 +220,45 @@
         border: none;
         outline: none;
         color: var(--sd-rail-ink);
+        transform: translateX(calc(-100% + 2.6rem + 0.35rem));
+        transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+
+    .speed-dial-chrome-rail[data-open] {
+        transform: translateX(0);
     }
 
     .speed-dial-chrome-rail__toggle {
         pointer-events: auto;
         align-self: center;
+        position: relative;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        inline-size: 1.65rem;
+        inline-size: 2.6rem;
         block-size: 2.6rem;
         margin: 0;
         padding: 0;
         border: 0 none transparent;
-        border-radius: 0 10px 10px 0;
+        border-radius: 999px;
         background: transparent;
-        color: color-mix(in oklab, var(--sd-rail-ink) 78%, transparent);
-        --icon-color: color-mix(in oklab, var(--sd-rail-ink) 78%, transparent);
+        color: var(--sd-rail-toggle-ink, var(--sd-rail-ink));
+        --icon-color: var(--sd-rail-toggle-ink, var(--sd-rail-ink));
         cursor: pointer;
     }
 
     .speed-dial-chrome-rail__toggle ui-icon {
+        position: relative;
+        z-index: 1;
         --icon-size: 1.1rem;
-        --icon-color: color-mix(in oklab, var(--sd-rail-ink) 78%, transparent);
+        --icon-color: var(--sd-rail-toggle-ink, var(--sd-rail-ink));
         pointer-events: none;
     }
 
     .speed-dial-chrome-rail__panel {
-        pointer-events: auto;
-        display: none;
+        pointer-events: none;
+        visibility: hidden;
+        display: flex;
         flex-direction: column;
         gap: 0.45rem;
         padding: 0.55rem 0.45rem;
@@ -224,10 +274,13 @@
         backdrop-filter: blur(14px);
         -webkit-backdrop-filter: blur(14px);
         color: var(--sd-rail-ink);
+        transition: visibility 0s linear 220ms;
     }
 
     .speed-dial-chrome-rail[data-open] .speed-dial-chrome-rail__panel {
-        display: flex;
+        pointer-events: auto;
+        visibility: visible;
+        transition-delay: 0s;
     }
 
     .speed-dial-chrome-rail__item {
@@ -258,6 +311,13 @@
         --icon-color: var(--sd-rail-ink);
         color: var(--sd-rail-ink);
         pointer-events: none;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .speed-dial-core-rail,
+        .speed-dial-chrome-rail {
+            transition: none;
+        }
     }
 
     .speed-dial-workspace-pager {

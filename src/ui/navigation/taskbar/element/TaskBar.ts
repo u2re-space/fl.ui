@@ -577,7 +577,8 @@ export function mountEnvironmentTaskBar(opts: EnvironmentTaskbarOptions): MountT
         g.__CWSP_LAUNCHER_HOME__ = {
             ...(g.__CWSP_LAUNCHER_HOME__ || {}),
             openAppMenu: openAppMenuFromDesktop,
-            openAppMenuPage
+            openAppMenuPage,
+            goHome
         };
     } catch {
         /* ignore */

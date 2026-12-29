@@ -2067,6 +2067,15 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
             finalizeClose();
             return;
         }
+        if (isMobileAppMenuLayout()) {
+            /* WHY: mobile/Capacitor app menu is a bottom sheet — slide down on close. */
+            void startElementExit(root, {
+                translateTo: "0px 100%",
+                duration: 220,
+                onFinished: finalizeClose,
+            });
+            return;
+        }
         void startElementExit(root, { onFinished: finalizeClose });
     };
 
@@ -2081,7 +2090,12 @@ export function mountEnvironmentAppMenu(): MountAppMenuResult {
         restoreElementInteractive(root);
         open = true;
         syncVisibility();
-        startElementEnter(root);
+        if (isMobileAppMenuLayout()) {
+            /* WHY: mobile/Capacitor app menu rises from the bottom edge. */
+            startElementEnter(root, { translateFrom: "0px 100%", duration: 220 });
+        } else {
+            startElementEnter(root);
+        }
         void refresh();
         root.dispatchEvent(new CustomEvent("env-app-menu-open", { bubbles: true }));
     };
