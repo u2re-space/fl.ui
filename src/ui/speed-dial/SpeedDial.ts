@@ -93,6 +93,7 @@ import {
     cloneSpeedDialItemToWorkspace,
     getActiveWorkspaceId,
     listWorkspacePages,
+    moveSpeedDialItemToWorkspace,
     switchWorkspaceByDelta,
     switchWorkspacePage,
     WORKSPACE_PAGE_EVENT
@@ -1234,6 +1235,40 @@ const attachItemNode = (item: SpeedDialItem, el?: HTMLElement | null, interactiv
                 getLayout: getGridLayout,
                 getOrient: () => getRootOrient(mountedRoot),
                 getSpan: (id) => getItemSpan(id),
+                getSideId: () => getActiveWorkspaceId(),
+                getSideCount: () => listWorkspacePages().length,
+                onFlipSide: (direction) => switchWorkspaceByDelta(direction),
+                onMoveToSide: async (cell, ctx) => {
+                    const moved = moveSpeedDialItemToWorkspace(ctx.sourceId, ctx.targetId, item, [
+                        cell[0],
+                        cell[1]
+                    ]);
+                    if (!moved) return null;
+                    const findNode = (): HTMLElement | null => {
+                        if (!mountedRoot) return null;
+                        const icons = mountedRoot.querySelectorAll<HTMLElement>(
+                            '[data-speed-dial-item][data-layer="icons"]'
+                        );
+                        for (const node of icons) {
+                            if (node.dataset.id !== moved.id) continue;
+                            if (node.closest(".speed-dial-grid--turn-ghost")) continue;
+                            return node;
+                        }
+                        return null;
+                    };
+                    for (let i = 0; i < 8; i++) {
+                        const found = findNode();
+                        if (found) return found;
+                        await new Promise<void>((resolve) => {
+                            if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => resolve());
+                            else setTimeout(resolve, 0);
+                        });
+                    }
+                    return findNode();
+                },
+                onCancelSide: (sourceId) => {
+                    switchWorkspacePage(sourceId);
+                },
                 onCommitCell: (cell) => {
                     dragItem.cell = [...cell];
                     item.cell[0] = cell[0];

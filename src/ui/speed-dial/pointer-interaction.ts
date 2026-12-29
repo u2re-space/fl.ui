@@ -1,8 +1,8 @@
 /*
  * Filename: pointer-interaction.ts
  * FullPath: modules/projects/fl.ui/src/ui/speed-dial/pointer-interaction.ts
- * Change date and time: 19.50.00_03.09.2026
- * Reason for changes: Pinned tiles skip pointer capture so swipes win over drag.
+ * Change date and time: 23.10.00_31.12.2026
+ * Reason for changes: Detached top-layer drag clone, cross-side dwell flip, orientation-aware landing.
  */
 
 import {
@@ -34,17 +34,29 @@ type PointerInteractionOptions = {
     getSpan?: (id: string) => GridSpan | readonly number[] | null | undefined;
     onCommitCell: (cell: GridCell) => void;
     onSettled?: (cell: GridCell) => void;
+    /** Cross-side drag hooks (workspace pages). */
+    getSideId?: () => string;
+    getSideCount?: () => number;
+    onFlipSide?: (direction: -1 | 1) => boolean | void | Promise<boolean | void>;
+    onMoveToSide?: (
+        cell: GridCell,
+        ctx: { sourceId: string; targetId: string }
+    ) => Promise<HTMLElement | null> | HTMLElement | null;
+    onCancelSide?: (sourceId: string) => void | Promise<unknown>;
+};
+
+type DragVisual = {
+    layer: HTMLElement;
+    clone: HTMLElement;
+    leftHint: HTMLElement;
+    rightHint: HTMLElement;
 };
 
 const DRAG_THRESHOLD_PX = 6;
 const SETTLE_DURATION_MS = 240;
 const SETTLE_EASING = "cubic-bezier(0.22, 0.8, 0.3, 1)";
 const DROP_GHOST_CLASS = "sd-drop-ghost";
-
-const centerOf = (rect: DOMRect): [number, number] => [
-    (rect.left + rect.right) / 2,
-    (rect.top + rect.bottom) / 2
-];
+const SIDE_EDGE_HOLD_MS = 420;
 
 const translate = (x: number, y: number): string => `translate3d(${x}px, ${y}px, 0)`;
 
@@ -92,56 +104,6 @@ const resetTransforms = (nodes: readonly HTMLElement[]): void => {
     }
 };
 
-const clearDragOffsets = (nodes: readonly HTMLElement[]): void => {
-    for (const node of nodes) {
-        node.style.setProperty("--drag-x", "0px");
-        node.style.setProperty("--drag-y", "0px");
-    }
-};
-
-const animateNodeToCell = async (
-    node: HTMLElement,
-    fromRect: DOMRect,
-    toRect: DOMRect
-): Promise<void> => {
-    const [fromX, fromY] = centerOf(fromRect);
-    const [toX, toY] = centerOf(toRect);
-    const offsetX = fromX - toX;
-    const offsetY = fromY - toY;
-    const reducedMotion = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-
-    node.style.transition = "none";
-    node.style.transform = translate(offsetX, offsetY);
-
-    if (reducedMotion || typeof node.animate !== "function" || (Math.abs(offsetX) < 0.5 && Math.abs(offsetY) < 0.5)) {
-        node.style.removeProperty("transform");
-        node.style.removeProperty("transition");
-        return;
-    }
-
-    const animation = node.animate(
-        [
-            { transform: translate(offsetX, offsetY) },
-            { transform: translate(0, 0) }
-        ],
-        {
-            duration: SETTLE_DURATION_MS,
-            easing: SETTLE_EASING,
-            fill: "forwards"
-        }
-    );
-
-    try {
-        await animation.finished;
-    } catch {
-        // A new pointer interaction may cancel a running animation.
-    } finally {
-        animation.cancel();
-        node.style.removeProperty("transform");
-        node.style.removeProperty("transition");
-    }
-};
-
 const readCell = (cell: GridItem["cell"] | undefined): GridCell => [
     Math.floor(Number(cell?.[0]) || 0),
     Math.floor(Number(cell?.[1]) || 0)
@@ -160,10 +122,44 @@ const occupiedCells = (
     return occupied;
 };
 
+const prefersReducedMotion = (): boolean => {
+    try {
+        return Boolean(globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+    } catch {
+        return false;
+    }
+};
+
+/** Animate a fixed clone from its current viewport rect into the target tile rect. */
+const animateCloneToRect = async (
+    clone: HTMLElement,
+    fromRect: DOMRect,
+    toRect: DOMRect
+): Promise<void> => {
+    const scaleX = fromRect.width > 0 ? toRect.width / fromRect.width : 1;
+    const scaleY = fromRect.height > 0 ? toRect.height / fromRect.height : 1;
+    const startTransform = `translate3d(${fromRect.left}px, ${fromRect.top}px, 0) scale(1, 1)`;
+    const endTransform = `translate3d(${toRect.left}px, ${toRect.top}px, 0) scale(${scaleX}, ${scaleY})`;
+    if (prefersReducedMotion() || typeof clone.animate !== "function") {
+        clone.style.transform = endTransform;
+        return;
+    }
+    clone.style.transform = startTransform;
+    const animation = clone.animate(
+        [{ transform: startTransform }, { transform: endTransform }],
+        { duration: SETTLE_DURATION_MS, easing: SETTLE_EASING, fill: "forwards" }
+    );
+    try {
+        await animation.finished;
+    } catch {
+        /* A newer interaction may cancel the landing animation. */
+    }
+};
+
 /**
  * Bind one launcher tile to a pointer-driven drag lifecycle.
- * The caller owns persistence and cell rendering; this controller only owns
- * pointer capture, target selection, animation, and interaction state.
+ * Original nodes are hidden during drag; a top-layer clone (independent of sides)
+ * follows the pointer while preserving the initial pointer→tile-center offset.
  */
 export const bindPointerInteraction = (
     node: HTMLElement,
@@ -178,38 +174,76 @@ export const bindPointerInteraction = (
     let dragging = false;
     let suppressClickUntil = 0;
     let animationRun = 0;
+    let sourceSideId: string | null = null;
+    let visual: DragVisual | null = null;
+    let hiddenNodes = new Set<HTMLElement>();
+    let edgeZone: -1 | 1 | null = null;
+    let edgeLocked = false;
+    let edgeTimer: ReturnType<typeof setTimeout> | null = null;
+    let hintKey = "";
+    let hideObserver: MutationObserver | null = null;
+    let hideObserverActive = false;
 
-    const relatedNodes = (): HTMLElement[] => {
-        const id = node.dataset.id;
-        const extra: HTMLElement[] = [];
-        if (id) {
-            options.root.querySelectorAll<HTMLElement>('[data-speed-dial-item][data-layer="labels"]').forEach((el) => {
-                if (el.dataset.id === id && !el.closest(".speed-dial-grid--turn-ghost")) extra.push(el);
-            });
-            /* INVARIANT: under is a grid sibling, not a child — copy drag/FLIP with the plate. */
-            options.root.querySelectorAll<HTMLElement>(".ui-ws-item-icon-under").forEach((el) => {
-                if (el.dataset.id === id && !el.closest(".speed-dial-grid--turn-ghost")) extra.push(el);
-            });
+    const itemId = (): string => options.item.id;
+
+    const collectNodes = (): { primary: HTMLElement | null; labels: HTMLElement[]; unders: HTMLElement[] } => {
+        const id = itemId();
+        const root = options.root;
+        let primary: HTMLElement | null = null;
+        if (
+            node.isConnected &&
+            node.dataset.id === id &&
+            node.dataset.layer === "icons" &&
+            !node.closest(".speed-dial-grid--turn-ghost")
+        ) {
+            primary = node;
         }
-        return [node, ...extra];
+        if (!primary) {
+            const icons = root.querySelectorAll<HTMLElement>(
+                '[data-speed-dial-item][data-layer="icons"]'
+            );
+            for (const el of icons) {
+                if (el.dataset.id !== id) continue;
+                if (el.closest(".speed-dial-grid--turn-ghost")) continue;
+                primary = el;
+                break;
+            }
+        }
+        const labels: HTMLElement[] = [];
+        root.querySelectorAll<HTMLElement>('[data-speed-dial-item][data-layer="labels"]').forEach((el) => {
+            if (el.dataset.id !== id) return;
+            if (el.closest(".speed-dial-grid--turn-ghost")) return;
+            labels.push(el);
+        });
+        const unders: HTMLElement[] = [];
+        root.querySelectorAll<HTMLElement>(".ui-ws-item-icon-under").forEach((el) => {
+            if (el.dataset.id !== id) return;
+            if (el.closest(".speed-dial-grid--turn-ghost")) return;
+            unders.push(el);
+        });
+        return { primary, labels, unders };
+    };
+
+    const allLiveNodes = (): HTMLElement[] => {
+        const { primary, labels, unders } = collectNodes();
+        return [primary, ...unders, ...labels].filter((el): el is HTMLElement => Boolean(el));
     };
 
     const liveCell = (): GridCell => {
-        const live = options.items.find((entry) => entry.id === options.item.id);
+        const live = options.items.find((entry) => entry.id === itemId());
         return readCell(live?.cell ?? options.item.cell);
     };
 
-    const itemSpan = (): GridSpan => normalizeSpan(options.getSpan?.(options.item.id) || [1, 1]);
-
-    const nodes = () => relatedNodes();
+    const itemSpan = (): GridSpan => normalizeSpan(options.getSpan?.(itemId()) || [1, 1]);
 
     const iconGrid = (): HTMLElement | null => {
         const live = options.root.querySelector<HTMLElement>(
             ".speed-dial-grid[data-grid-layer='icons']:not(.speed-dial-grid--turn-ghost)"
         );
+        if (live) return live;
         const closest = node.closest<HTMLElement>(".speed-dial-grid");
         if (closest && !closest.classList.contains("speed-dial-grid--turn-ghost")) return closest;
-        return live;
+        return null;
     };
 
     const liveLogicalLayout = (grid: HTMLElement): GridLayout => {
@@ -225,6 +259,7 @@ export const bindPointerInteraction = (
         const layout = liveLogicalLayout(grid);
         const orient = options.getOrient();
         const span = itemSpan();
+        // Preserve pointer→tile-center offset; never assume the center sits under the pointer.
         const center: [number, number] = [
             clientPoint[0] + centerOffset[0],
             clientPoint[1] + centerOffset[1]
@@ -235,7 +270,7 @@ export const bindPointerInteraction = (
         return findNearestFreeRect(
             preferred,
             span,
-            occupiedCells(options.items, options.item.id, options.getSpan),
+            occupiedCells(options.items, itemId(), options.getSpan),
             layout
         );
     };
@@ -264,12 +299,276 @@ export const bindPointerInteraction = (
         iconGrid()?.querySelector(`:scope > .${DROP_GHOST_CLASS}`)?.remove();
     };
 
+    const hideCurrentNodes = (): void => {
+        const { primary, labels, unders } = collectNodes();
+        const list = [primary, ...unders, ...labels].filter((el): el is HTMLElement => Boolean(el));
+        for (const el of list) {
+            el.dataset.sdDragHidden = "1";
+            /* WHY: visibility:hidden on the captured tile crashes Chromium compositor when the clone transforms. */
+            el.style.setProperty("opacity", "0", "important");
+            el.style.setProperty("pointer-events", "none", "important");
+            hiddenNodes.add(el);
+        }
+    };
+
+    const revealAllNodes = (): void => {
+        for (const el of hiddenNodes) {
+            if (!el.isConnected) continue;
+            el.style.removeProperty("opacity");
+            el.style.removeProperty("pointer-events");
+            delete el.dataset.sdDragHidden;
+        }
+        hiddenNodes = new Set();
+        for (const el of allLiveNodes()) {
+            el.style.removeProperty("opacity");
+            el.style.removeProperty("pointer-events");
+            delete el.dataset.sdDragHidden;
+        }
+    };
+
+    const stopHideObserver = (): void => {
+        hideObserverActive = false;
+        hideObserver?.disconnect();
+        hideObserver = null;
+    };
+
+    const startHideObserver = (): void => {
+        hideObserverActive = true;
+        if (hideObserver || typeof MutationObserver === "undefined") return;
+        /*
+         * WHY: reactivity replaces tiles on side flip / cross-side insert. The
+         * replacement node is new, so hide it before paint while the clone drags.
+         */
+        hideObserver = new MutationObserver(() => {
+            if (!hideObserverActive) return;
+            hideCurrentNodes();
+        });
+        hideObserver.observe(options.root, { childList: true, subtree: true });
+    };
+
+    const createHint = (side: "left" | "right"): HTMLElement => {
+        const hint = document.createElement("div");
+        hint.className = `sd-side-collision-hint sd-side-collision-hint--${side}`;
+        hint.dataset.side = side;
+        const fill = document.createElement("span");
+        fill.className = "sd-side-collision-hint__fill";
+        hint.append(fill);
+        return hint;
+    };
+
+    const clonePart = (original: HTMLElement, baseRect: DOMRect): HTMLElement | null => {
+        const computed = getComputedStyle(original);
+        if (computed.display === "none" || computed.visibility === "hidden") return null;
+        const rect = original.getBoundingClientRect();
+        const clone = original.cloneNode(true) as HTMLElement;
+        clone.removeAttribute("id");
+        clone.removeAttribute("data-speed-dial-item");
+        clone.removeAttribute("data-id");
+        clone.removeAttribute("data-interaction-state");
+        clone.removeAttribute("data-grid-coordinate-state");
+        clone.removeAttribute("data-dragging");
+        clone.querySelectorAll("[id]").forEach((child) => child.removeAttribute("id"));
+        const isUnder = original.classList.contains("ui-ws-item-icon-under");
+        const isLabel = original.dataset.layer === "labels";
+        clone.style.setProperty("position", "absolute", "important");
+        clone.style.setProperty("left", `${rect.left - baseRect.left}px`, "important");
+        clone.style.setProperty("top", `${rect.top - baseRect.top}px`, "important");
+        clone.style.setProperty("width", `${rect.width}px`, "important");
+        clone.style.setProperty("height", `${rect.height}px`, "important");
+        clone.style.setProperty("margin", "0", "important");
+        clone.style.setProperty("transform", "none", "important");
+        clone.style.setProperty("translate", "none", "important");
+        clone.style.setProperty("rotate", "none", "important");
+        clone.style.setProperty("scale", "none", "important");
+        clone.style.setProperty("transition", "none", "important");
+        clone.style.setProperty("animation", "none", "important");
+        clone.style.setProperty("visibility", "visible", "important");
+        clone.style.setProperty("opacity", "1", "important");
+        clone.style.setProperty("pointer-events", "none", "important");
+        clone.style.setProperty("grid-column", "auto", "important");
+        clone.style.setProperty("grid-row", "auto", "important");
+        clone.style.setProperty("z-index", isUnder ? "0" : isLabel ? "1" : "2", "important");
+        return clone;
+    };
+
+    const buildVisual = (): DragVisual | null => {
+        const info = collectNodes();
+        if (!info.primary || typeof document === "undefined" || !document.body) return null;
+        const baseRect = info.primary.getBoundingClientRect();
+        const layer = document.createElement("div");
+        layer.className = "speed-dial-root sd-drag-root sd-drag-layer";
+        const clone = document.createElement("div");
+        clone.className = "sd-drag-clone";
+        clone.style.width = `${baseRect.width}px`;
+        clone.style.height = `${baseRect.height}px`;
+        clone.style.transform = translate(baseRect.left, baseRect.top);
+        const iconGridClone = document.createElement("div");
+        iconGridClone.className = "speed-dial-grid sd-drag-clone-grid";
+        iconGridClone.dataset.layer = "items";
+        iconGridClone.dataset.gridLayer = "icons";
+        const labelGridClone = document.createElement("div");
+        labelGridClone.className = "speed-dial-grid sd-drag-clone-grid";
+        labelGridClone.dataset.layer = "items";
+        labelGridClone.dataset.gridLayer = "labels";
+        for (const under of info.unders) {
+            const part = clonePart(under, baseRect);
+            if (part) iconGridClone.append(part);
+        }
+        const primaryClone = clonePart(info.primary, baseRect);
+        if (primaryClone) iconGridClone.append(primaryClone);
+        for (const label of info.labels) {
+            const part = clonePart(label, baseRect);
+            if (part) labelGridClone.append(part);
+        }
+        clone.append(iconGridClone, labelGridClone);
+        const leftHint = createHint("left");
+        const rightHint = createHint("right");
+        layer.append(clone, leftHint, rightHint);
+        document.body.append(layer);
+        return { layer, clone, leftHint, rightHint };
+    };
+
+    const destroyVisual = (): void => {
+        if (!visual) return;
+        visual.layer.remove();
+        visual = null;
+        hintKey = "";
+    };
+
+    const updateHints = (zone: -1 | 1 | null, phase: "idle" | "holding" | "locked"): void => {
+        if (!visual) return;
+        const active = zone === -1 ? visual.leftHint : zone === 1 ? visual.rightHint : null;
+        for (const hint of [visual.leftHint, visual.rightHint]) {
+            if (hint === active) {
+                hint.dataset.active = "1";
+                if (phase === "holding") {
+                    hint.dataset.holding = "1";
+                    delete hint.dataset.locked;
+                } else if (phase === "locked") {
+                    hint.dataset.locked = "1";
+                    delete hint.dataset.holding;
+                } else {
+                    delete hint.dataset.holding;
+                    delete hint.dataset.locked;
+                }
+            } else {
+                delete hint.dataset.active;
+                delete hint.dataset.holding;
+                delete hint.dataset.locked;
+            }
+        }
+    };
+
+    const setHints = (zone: -1 | 1 | null, phase: "idle" | "holding" | "locked"): void => {
+        const key = `${zone ?? 0}:${phase}`;
+        if (key === hintKey) return;
+        hintKey = key;
+        updateHints(zone, phase);
+    };
+
+    const clearEdgeTimer = (): void => {
+        if (edgeTimer !== null) {
+            clearTimeout(edgeTimer);
+            edgeTimer = null;
+        }
+    };
+
+    const clearEdgeState = (): void => {
+        clearEdgeTimer();
+        edgeZone = null;
+        edgeLocked = false;
+        hintKey = "";
+        updateHints(null, "idle");
+    };
+
+    const placeClone = (clientX: number, clientY: number): void => {
+        if (!visual) return;
+        // Clone top-left = pointer - initial grab offset ⇒ clone center stays pointer + centerOffset.
+        const left = clientX - grabOffset[0];
+        const top = clientY - grabOffset[1];
+        visual.clone.style.transform = translate(left, top);
+    };
+
+    const dispatchDragging = (cell: GridCell, dx: number, dy: number): void => {
+        const target = collectNodes().primary ?? options.root;
+        target.dispatchEvent(
+            new CustomEvent("m-dragging", {
+                bubbles: true,
+                detail: { dx, dy, cell: [...cell] }
+            })
+        );
+    };
+
+    const flipSide = async (direction: -1 | 1): Promise<void> => {
+        if (!options.onFlipSide) return;
+        await Promise.resolve(options.onFlipSide(direction));
+        if (!dragging) return;
+        // New active side may contain this item (e.g. flipped back) — keep it hidden while clone drags.
+        hideCurrentNodes();
+        clearDropGhost();
+        const point = lastPointerClient ?? pointerDownAt;
+        if (point) {
+            const cell = getDropCell(point);
+            paintDropGhost(cell);
+            dispatchDragging(cell, point[0] - (pointerDownAt?.[0] ?? point[0]), point[1] - (pointerDownAt?.[1] ?? point[1]));
+        }
+    };
+
+    const handleEdgeDwell = (clientX: number, clientY: number): void => {
+        const sideCount = options.getSideCount?.() ?? 0;
+        if (sideCount <= 1 || !options.onFlipSide) {
+            if (edgeZone !== null) clearEdgeState();
+            return;
+        }
+        const rect = options.root.getBoundingClientRect();
+        const edge = Math.min(64, Math.max(30, rect.width * 0.12));
+        let zone: -1 | 1 | null = null;
+        if (clientX <= rect.left + edge && clientY >= rect.top && clientY <= rect.bottom) zone = -1;
+        else if (clientX >= rect.right - edge && clientY >= rect.top && clientY <= rect.bottom) zone = 1;
+        if (zone !== edgeZone) {
+            clearEdgeTimer();
+            edgeZone = zone;
+            edgeLocked = false;
+        }
+        if (zone === null) {
+            setHints(null, "idle");
+            return;
+        }
+        if (edgeLocked) {
+            /* WHY: one flip per edge entry; keep the hint hidden while locked. */
+            setHints(null, "idle");
+            return;
+        }
+        if (edgeTimer === null) {
+            setHints(zone, "holding");
+            edgeTimer = setTimeout(() => {
+                edgeTimer = null;
+                if (!dragging || edgeZone !== zone || edgeLocked) return;
+                edgeLocked = true;
+                setHints(null, "idle");
+                void flipSide(zone);
+            }, SIDE_EDGE_HOLD_MS);
+        }
+    };
+
     const clearPointer = (): void => {
         pointerId = null;
         pointerDownAt = null;
         grabOffset = [0, 0];
         centerOffset = [0, 0];
         lastPointerClient = null;
+    };
+
+    const attachWindowPointer = (): void => {
+        window.addEventListener("pointermove", onPointerMove, { passive: false });
+        window.addEventListener("pointerup", onPointerUp);
+        window.addEventListener("pointercancel", onPointerCancel);
+    };
+
+    const detachWindowPointer = (): void => {
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("pointerup", onPointerUp);
+        window.removeEventListener("pointercancel", onPointerCancel);
     };
 
     const onPointerDown = (event: PointerEvent): void => {
@@ -280,15 +579,17 @@ export const bindPointerInteraction = (
         lastPointerClient = null;
         pointerDownAt = [event.clientX, event.clientY];
         options.item.cell = liveCell();
-        const rect = node.getBoundingClientRect();
+        const main = collectNodes().primary ?? node;
+        const rect = main.getBoundingClientRect();
         grabOffset = [event.clientX - rect.left, event.clientY - rect.top];
         centerOffset = [
             rect.left + rect.width / 2 - event.clientX,
             rect.top + rect.height / 2 - event.clientY
         ];
-        node.style.setProperty("--sd-grab-ox", `${grabOffset[0]}px`);
-        node.style.setProperty("--sd-grab-oy", `${grabOffset[1]}px`);
-        node.setPointerCapture?.(event.pointerId);
+        main.style.setProperty("--sd-grab-ox", `${grabOffset[0]}px`);
+        main.style.setProperty("--sd-grab-oy", `${grabOffset[1]}px`);
+        sourceSideId = options.getSideId?.() ?? null;
+        attachWindowPointer();
     };
 
     const onPointerMove = (event: PointerEvent): void => {
@@ -300,74 +601,105 @@ export const bindPointerInteraction = (
         if (!dragging) {
             dragging = true;
             suppressClickUntil = performance.now() + SETTLE_DURATION_MS + 80;
-            for (const entry of nodes()) entry.dataset.dragging = "";
-            setInteractionState(nodes(), "onGrab", "source");
-            node.dispatchEvent(new CustomEvent("m-dragstart", { bubbles: true }));
+            visual = buildVisual();
+            hideCurrentNodes();
+            startHideObserver();
+            placeClone(event.clientX, event.clientY);
+            const live = allLiveNodes();
+            for (const entry of live) entry.dataset.dragging = "";
+            setInteractionState(live, "onGrab", "source");
+            const startTarget = collectNodes().primary ?? node;
+            startTarget.dispatchEvent(new CustomEvent("m-dragstart", { bubbles: true }));
         }
 
         event.preventDefault();
         lastPointerClient = [event.clientX, event.clientY];
-        const activeNodes = nodes();
+        placeClone(event.clientX, event.clientY);
+        const activeNodes = allLiveNodes();
         for (const entry of activeNodes) {
-            entry.style.setProperty("--drag-x", `${dx}px`);
-            entry.style.setProperty("--drag-y", `${dy}px`);
+            entry.style.setProperty("--drag-x", "0px");
+            entry.style.setProperty("--drag-y", "0px");
         }
         setInteractionState(activeNodes, "onMoving", "intermediate");
         const hoverCell = getDropCell(lastPointerClient);
         paintDropGhost(hoverCell);
-        node.dispatchEvent(new CustomEvent("m-dragging", {
-            bubbles: true,
-            detail: { dx, dy, cell: [...hoverCell] }
-        }));
+        dispatchDragging(hoverCell, dx, dy);
+        handleEdgeDwell(event.clientX, event.clientY);
     };
 
     const finishDrag = async (event: PointerEvent): Promise<void> => {
         if (pointerId !== event.pointerId || !pointerDownAt) return;
         const wasDragging = dragging;
         dragging = false;
-        node.releasePointerCapture?.(event.pointerId);
-        // WHY: Must read lastPointerClient before clearPointer nulls it.
+        detachWindowPointer();
+        if (!wasDragging) {
+            clearPointer();
+            return;
+        }
         const dropPoint = lastPointerClient ?? [event.clientX, event.clientY];
-        /* INVARIANT: sample the live rect before clearing grab / --drag-*. */
-        const targetCell = wasDragging ? getDropCell(dropPoint) : liveCell();
-        clearPointer();
-        if (!wasDragging) return;
-
-        event.preventDefault();
-        const currentNodes = nodes();
-        const fromRects = new Map<HTMLElement, DOMRect>(
-            currentNodes.map((entry) => [entry, entry.getBoundingClientRect()])
-        );
-        clearDropGhost();
         const run = ++animationRun;
+        const targetCell = getDropCell(dropPoint);
+        const visualNow = visual;
+        const fromRect = visualNow?.clone.getBoundingClientRect() ?? null;
+        const sourceId = sourceSideId;
+        const targetSide = options.getSideId?.() ?? sourceId;
+        const crossSide = Boolean(sourceId && targetSide && sourceId !== targetSide);
+        event.preventDefault();
+        clearDropGhost();
+        clearEdgeState();
+        clearPointer();
 
-        setInteractionState(currentNodes, "onRelax", "destination");
-        options.onCommitCell(targetCell);
+        let movedPrimary: HTMLElement | null = null;
+        if (crossSide && options.onMoveToSide && sourceId && targetSide) {
+            movedPrimary = await Promise.resolve(
+                options.onMoveToSide(targetCell, { sourceId, targetId: targetSide })
+            );
+            if (run !== animationRun) return;
+        } else {
+            options.onCommitCell(targetCell);
+        }
 
-        // Remove the pointer offset before measuring the new grid position.
-        // Otherwise the destination rect includes the old drag transform and
-        // the FLIP delta loses the actual pointer-to-cell movement.
-        clearDragOffsets(currentNodes);
-        void node.offsetWidth;
-        const animations = currentNodes.map((entry) => animateNodeToCell(
-            entry,
-            fromRects.get(entry) || entry.getBoundingClientRect(),
-            entry.getBoundingClientRect()
-        ));
-        await Promise.all(animations);
+        const info = collectNodes();
+        const targetPrimary = movedPrimary ?? info.primary ?? null;
+        const targetNodes = [targetPrimary, ...info.unders, ...info.labels].filter(
+            (el): el is HTMLElement => Boolean(el)
+        );
+        for (const el of targetNodes) {
+            el.style.setProperty("opacity", "0", "important");
+            el.style.setProperty("pointer-events", "none", "important");
+            el.dataset.sdDragHidden = "1";
+            hiddenNodes.add(el);
+        }
+        resetTransforms(targetNodes);
+        const targetRect = targetPrimary?.getBoundingClientRect() ?? null;
+
+        if (visualNow && fromRect && targetRect) {
+            await animateCloneToRect(visualNow.clone, fromRect, targetRect);
+        }
         if (run !== animationRun) return;
-
-        resetTransforms(currentNodes);
-        setInteractionState(currentNodes, "onPlace", "destination");
+        stopHideObserver();
+        destroyVisual();
+        revealAllNodes();
+        const liveNodes = allLiveNodes();
+        resetTransforms(liveNodes);
+        setInteractionState(liveNodes, "onPlace", "destination");
+        const settleTarget = collectNodes().primary ?? options.root;
+        settleTarget.dispatchEvent(
+            new CustomEvent("m-dragsettled", {
+                bubbles: true,
+                detail: {
+                    cell: [...targetCell],
+                    interactionState: "onPlace",
+                    coordinateState: "destination",
+                    ...(targetSide ? { side: targetSide } : {})
+                }
+            })
+        );
         options.onSettled?.(targetCell);
-        node.dispatchEvent(new CustomEvent("m-dragsettled", {
-            bubbles: true,
-            detail: { cell: [...targetCell], interactionState: "onPlace", coordinateState: "destination" }
-        }));
 
         window.setTimeout(() => {
             if (run !== animationRun) return;
-            setInteractionState(nodes(), "onHover", "source");
+            setInteractionState(allLiveNodes(), "onHover", "source");
         }, SETTLE_DURATION_MS);
     };
 
@@ -378,12 +710,24 @@ export const bindPointerInteraction = (
     const onPointerCancel = (event: PointerEvent): void => {
         if (pointerId !== event.pointerId) return;
         animationRun += 1;
+        const wasDragging = dragging;
+        const sourceId = sourceSideId;
         dragging = false;
-        node.releasePointerCapture?.(event.pointerId);
-        resetTransforms(nodes());
-        setInteractionState(nodes(), "onHover", "source");
+        clearEdgeState();
+        stopHideObserver();
+        destroyVisual();
         clearDropGhost();
+        detachWindowPointer();
         clearPointer();
+        const currentSide = options.getSideId?.() ?? sourceId;
+        const restore = async (): Promise<void> => {
+            if (wasDragging && sourceId && currentSide && sourceId !== currentSide && options.onCancelSide) {
+                await Promise.resolve(options.onCancelSide(sourceId));
+            }
+            revealAllNodes();
+            if (wasDragging) setInteractionState(allLiveNodes(), "onHover", "source");
+        };
+        void restore();
     };
 
     const onClick = (event: MouseEvent): void => {
@@ -394,19 +738,18 @@ export const bindPointerInteraction = (
     };
 
     node.addEventListener("pointerdown", onPointerDown);
-    node.addEventListener("pointermove", onPointerMove);
-    node.addEventListener("pointerup", onPointerUp);
-    node.addEventListener("pointercancel", onPointerCancel);
     node.addEventListener("click", onClick, true);
 
     return () => {
         animationRun += 1;
+        clearEdgeTimer();
+        detachWindowPointer();
+        stopHideObserver();
+        destroyVisual();
+        revealAllNodes();
         node.removeEventListener("pointerdown", onPointerDown);
-        node.removeEventListener("pointermove", onPointerMove);
-        node.removeEventListener("pointerup", onPointerUp);
-        node.removeEventListener("pointercancel", onPointerCancel);
         node.removeEventListener("click", onClick, true);
-        resetTransforms(nodes());
+        resetTransforms(allLiveNodes());
         clearPointer();
     };
 };

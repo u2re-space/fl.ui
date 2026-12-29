@@ -12,11 +12,14 @@ import {
     applySpeedDialSnapshot,
     captureSpeedDialSnapshot,
     cloneSpeedDialItemPacked,
+    packSpeedDialItem,
+    restorePackedSpeedDialItem,
     persistSpeedDialIconBlob,
     findNextFreeCellInSnapshot,
     SPEED_DIAL_MUTATION_EVENT,
     wasSpeedDialUserEdited,
     type SpeedDialItem,
+    type SpeedDialPersistedItem,
     type SpeedDialSnapshot
 } from "./launcher-state";
 import { hideAndroidWidgetHosts, syncAndroidWidgetHosts } from "./widgets";
@@ -215,13 +218,21 @@ const prefersReducedMotion = (): boolean => {
 type WorkspaceTurnState = {
     token: number;
     root: HTMLElement;
-    targets: HTMLElement[];
-    ghosts: HTMLElement[];
     animations: Animation[];
+    timer: ReturnType<typeof setTimeout> | null;
+};
+
+type PendingWorkspaceSwitch = {
+    root: HTMLElement;
+    snapshot: SpeedDialSnapshot;
+    dir: number;
+    animations: Animation[];
+    timer: ReturnType<typeof setTimeout> | null;
 };
 
 let workspaceTurnSeq = 0;
 const activeWorkspaceTurns = new WeakMap<HTMLElement, WorkspaceTurnState>();
+let pendingWorkspaceSwitch: PendingWorkspaceSwitch | null = null;
 
 const resolveWorkspaceTurnRoot = (): HTMLElement | null => {
     if (typeof document === "undefined") return null;
@@ -231,139 +242,153 @@ const resolveWorkspaceTurnRoot = (): HTMLElement | null => {
     );
 };
 
-const workspaceTurnTargets = (root: HTMLElement | null): HTMLElement[] => {
-    if (!root) return [];
-    const grids = [...root.querySelectorAll<HTMLElement>(".speed-dial-grid")].filter(
-        (grid) => !grid.classList.contains("speed-dial-grid--turn-ghost") && !grid.closest(".speed-dial-grid--turn-ghost")
-    );
-    return grids.length ? grids : [root];
+const cancelAnimations = (animations: readonly Animation[]): void => {
+    for (const animation of animations) {
+        try {
+            animation.cancel();
+        } catch {
+            /* ignore */
+        }
+    }
 };
 
 const stopWorkspaceTurn = (root: HTMLElement | null): void => {
     if (!root) return;
     const prev = activeWorkspaceTurns.get(root);
-    if (prev) {
-        activeWorkspaceTurns.delete(root);
-        for (const anim of prev.animations) {
-            try {
-                anim.cancel();
-            } catch {
-                /* ignore */
-            }
-        }
-        for (const ghost of prev.ghosts) ghost.remove();
-        for (const el of prev.targets) {
-            el.style.opacity = "";
-            el.style.removeProperty("transform");
-            el.style.removeProperty("transition");
-        }
-    }
-    root.querySelectorAll<HTMLElement>(".speed-dial-grid--turn-ghost").forEach((node) => node.remove());
-    if (root.dataset.wsTurning) delete root.dataset.wsTurning;
-    root.querySelectorAll<HTMLElement>(".speed-dial-grid").forEach((grid) => {
-        if (grid.style.opacity) grid.style.opacity = "";
-    });
+    if (!prev) return;
+    activeWorkspaceTurns.delete(root);
+    if (prev.timer !== null) clearTimeout(prev.timer);
+    cancelAnimations(prev.animations);
 };
 
-/**
- * Clone outgoing tiles, then return a closer that turns the new page in.
- * WHY: snapshot apply stays synchronous so rapid A→C clicks never persist the wrong page.
- */
-const beginWorkspacePageTurn = (direction: number): (() => void) => {
-    const root = resolveWorkspaceTurnRoot();
-    stopWorkspaceTurn(root);
-    const targets = workspaceTurnTargets(root);
-    if (!root || !targets.length || prefersReducedMotion() || typeof targets[0].animate !== "function") {
-        return () => undefined;
-    }
-    const dir = direction < 0 ? -1 : 1;
-    const outDeg = `${-88 * dir}deg`;
-    const inDeg = `${88 * dir}deg`;
-    const outX = `${-18 * dir}%`;
-    const inX = `${18 * dir}%`;
-    const token = ++workspaceTurnSeq;
-    root.dataset.wsTurning = dir > 0 ? "next" : "prev";
-    const ghosts: HTMLElement[] = [];
+const liveTurnGrids = (root: HTMLElement): HTMLElement[] =>
+    [...root.querySelectorAll<HTMLElement>(".speed-dial-grid")].filter(
+        (grid) =>
+            !grid.classList.contains("speed-dial-grid--turn-ghost") &&
+            typeof grid.animate === "function"
+    );
+
+const animateTurnIn = (root: HTMLElement, dir: number): Animation[] => {
     const animations: Animation[] = [];
-    for (const el of targets) {
-        const ghost = el.cloneNode(true) as HTMLElement;
-        ghost.classList.add("speed-dial-grid--turn-ghost");
-        ghost.removeAttribute("id");
-        ghost.querySelectorAll("[id]").forEach((node) => node.removeAttribute("id"));
-        ghost.dataset.wsGhost = "1";
-        ghost.setAttribute("aria-hidden", "true");
-        ghost.style.opacity = "1";
-        ghost.style.pointerEvents = "none";
-        try {
-            el.parentElement?.moveBefore(ghost, el.nextSibling);
-        } catch {
-            el.parentElement?.insertBefore(ghost, el.nextSibling);
-        }
-        el.style.opacity = "0";
-        ghosts.push(ghost);
+    const fromTransform = `translateX(${dir * 24}%)`;
+    for (const grid of liveTurnGrids(root)) {
         try {
             animations.push(
-                ghost.animate(
+                grid.animate(
                     [
-                        { transform: "translateX(0) rotateY(0deg)", opacity: 1 },
-                        { transform: `translateX(${outX}) rotateY(${outDeg})`, opacity: 0 }
+                        { transform: fromTransform, opacity: 0.35 },
+                        { transform: "translateX(0%)", opacity: 1 }
                     ],
-                    { duration: 180, easing: "cubic-bezier(.4, 0, .2, 1)", fill: "forwards" }
+                    {
+                        duration: 280,
+                        easing: "cubic-bezier(0.2, 0.8, 0.2, 1)"
+                    }
                 )
             );
         } catch {
             /* WAAPI unavailable for this node */
         }
     }
-    const turn: WorkspaceTurnState = { token, root, targets, ghosts, animations };
-    activeWorkspaceTurns.set(root, turn);
-    const finishCleanup = (): void => {
+    return animations;
+};
+
+/**
+ * Finish the queued side swap immediately: restore the outgoing grid and apply
+ * the pending snapshot. Called by the exit animation end and by any mutating
+ * workspace action that arrives mid-transition.
+ */
+const flushPendingWorkspaceSwitch = (): void => {
+    const pending = pendingWorkspaceSwitch;
+    if (!pending) return;
+    pendingWorkspaceSwitch = null;
+    if (pending.timer !== null) clearTimeout(pending.timer);
+    cancelAnimations(pending.animations);
+    applySpeedDialSnapshot(pending.snapshot);
+    const root = resolveWorkspaceTurnRoot() || pending.root;
+    if (!root || !root.isConnected) return;
+    if (prefersReducedMotion()) {
+            return;
+    }
+    const incoming = animateTurnIn(root, pending.dir);
+    if (!incoming.length) {
+            return;
+    }
+    const token = ++workspaceTurnSeq;
+    const state: WorkspaceTurnState = { token, root, animations: incoming, timer: null };
+    activeWorkspaceTurns.set(root, state);
+    const cleanup = (): void => {
         if (activeWorkspaceTurns.get(root)?.token !== token) return;
         activeWorkspaceTurns.delete(root);
-        for (const anim of turn.animations) {
-            try {
-                anim.cancel();
-            } catch {
-                /* ignore */
-            }
-        }
-        for (const el of targets) {
-            el.style.opacity = "";
-            el.style.removeProperty("transform");
-            el.style.removeProperty("transition");
-        }
-        for (const ghost of ghosts) ghost.remove();
-        delete root.dataset.wsTurning;
+        if (state.timer !== null) clearTimeout(state.timer);
+            cancelAnimations(incoming);
     };
-    return () => {
-        if (activeWorkspaceTurns.get(root)?.token !== token) return;
-        const incoming: Animation[] = [];
-        for (const el of targets) {
-            el.style.opacity = "";
-            try {
-                const anim = el.animate(
+    const done = Promise.all(incoming.map((animation) => animation.finished.catch(() => undefined)));
+    const watchdog = new Promise<void>((resolve) => {
+        state.timer = setTimeout(resolve, 620);
+    });
+    void Promise.race([done, watchdog]).then(cleanup);
+};
+
+/**
+ * Animate the outgoing Side live grids, then swap the snapshot and animate the
+ * incoming Side. No DOM clones/ghosts: cloning live grids crashed Chromium's
+ * compositor and duplicated widgets during the turn.
+ * Direction: next moves content left, prev moves content right.
+ */
+const beginWorkspacePageTurn = (
+    direction: number,
+    snapshot: SpeedDialSnapshot
+): void => {
+    const root = resolveWorkspaceTurnRoot();
+    const dir = direction < 0 ? -1 : 1;
+    if (!root || !root.isConnected || prefersReducedMotion()) {
+        applySpeedDialSnapshot(snapshot);
+        return;
+    }
+    flushPendingWorkspaceSwitch();
+    stopWorkspaceTurn(root);
+    const outAnimations: Animation[] = [];
+    const outTransform = `translateX(${-dir * 24}%)`;
+    for (const grid of liveTurnGrids(root)) {
+        try {
+            outAnimations.push(
+                grid.animate(
                     [
-                        { transform: `translateX(${inX}) rotateY(${inDeg})`, opacity: 0.2 },
-                        { transform: "translateX(0) rotateY(0deg)", opacity: 1 }
+                        { transform: "translateX(0%)", opacity: 1 },
+                        { transform: outTransform, opacity: 0 }
                     ],
-                    { duration: 220, easing: "cubic-bezier(.22, 1, .36, 1)", fill: "both" }
-                );
-                incoming.push(anim);
-                turn.animations.push(anim);
-            } catch {
-                /* WAAPI unavailable for this node */
-            }
+                    {
+                        duration: 160,
+                        easing: "cubic-bezier(0.4, 0, 1, 1)",
+                        fill: "forwards"
+                    }
+                )
+            );
+        } catch {
+            /* WAAPI unavailable for this node */
         }
-        if (!incoming.length) {
-            finishCleanup();
-            return;
-        }
-        const done = Promise.all(incoming.map((anim) => anim.finished.catch(() => undefined)));
-        const watchdog = new Promise<void>((resolve) => {
-            setTimeout(resolve, 500);
-        });
-        void Promise.race([done, watchdog]).then(finishCleanup);
+    }
+    if (!outAnimations.length) {
+        applySpeedDialSnapshot(snapshot);
+        return;
+    }
+    const pending: PendingWorkspaceSwitch = {
+        root,
+        snapshot,
+        dir,
+        animations: outAnimations,
+        timer: null
     };
+    pendingWorkspaceSwitch = pending;
+    const finish = (): void => {
+        if (pendingWorkspaceSwitch !== pending) return;
+        flushPendingWorkspaceSwitch();
+    };
+    const done = Promise.all(outAnimations.map((animation) => animation.finished.catch(() => undefined)));
+    const watchdog = new Promise<void>((resolve) => {
+        pending.timer = setTimeout(resolve, 260);
+    });
+    void Promise.race([done, watchdog]).then(finish);
 };
 
 /**
@@ -371,6 +396,7 @@ const beginWorkspacePageTurn = (direction: number): (() => void) => {
  * INVARIANT: inactive pages only receive a packed snapshot row — live meta stays on the active grid.
  */
 export const cloneSpeedDialItemToWorkspace = (item: SpeedDialItem, targetId: string): boolean => {
+    flushPendingWorkspaceSwitch();
     const cat = readCatalog();
     if (!item || !cat.pages.some((page) => page.id === targetId)) return false;
     if (targetId === (cat.activeId || "side-a")) {
@@ -392,7 +418,8 @@ export const cloneSpeedDialItemToWorkspace = (item: SpeedDialItem, targetId: str
  * Persist the live Speed Dial into the active page, then load another page.
  * INVARIANT: the in-memory `speedDialItems` array is always the active workspace.
  */
-export const switchWorkspacePage = (id: string): boolean => {
+export const switchWorkspacePage = (id: string, direction?: number): boolean => {
+    flushPendingWorkspaceSwitch();
     const cat = readCatalog();
     const next = cat.pages.find((p) => p.id === id);
     if (!next) return false;
@@ -400,32 +427,77 @@ export const switchWorkspacePage = (id: string): boolean => {
     if (currentId === next.id) return true;
     const fromIdx = Math.max(0, cat.pages.findIndex((p) => p.id === currentId));
     const toIdx = Math.max(0, cat.pages.findIndex((p) => p.id === next.id));
-    let turnDir = toIdx - fromIdx;
-    if (Math.abs(turnDir) > cat.pages.length / 2) {
-        turnDir += turnDir > 0 ? -cat.pages.length : cat.pages.length;
+    /*
+     * Direction is visual page motion: next (forward) slides content left,
+     * prev (backward) slides content right.
+     * WHY: explicit delta (edge dwell / hotkeys) owns cyclic wrap; direct jumps
+     * follow list order, except first↔last on 3+ sides which is the wrap edge
+     * (C→A forward/left, A→C backward/right).
+     */
+    const explicitDir = Number(direction);
+    const pageCount = cat.pages.length;
+    let turnDir: number;
+    if (Number.isFinite(explicitDir) && explicitDir !== 0) {
+        turnDir = Math.sign(explicitDir);
+    } else if (pageCount > 2 && fromIdx === pageCount - 1 && toIdx === 0) {
+        turnDir = 1;
+    } else if (pageCount > 2 && fromIdx === 0 && toIdx === pageCount - 1) {
+        turnDir = -1;
+    } else {
+        turnDir = toIdx === fromIdx ? 1 : Math.sign(toIdx - fromIdx);
     }
     cat.snapshots[currentId] = slimSnapshot(captureSpeedDialSnapshot());
     cat.activeId = next.id;
     writeCatalog(cat);
     hideAndroidWidgetHosts();
-    const finishTurn = beginWorkspacePageTurn(turnDir);
-    applySpeedDialSnapshot(cat.snapshots[next.id] || { items: [] });
+    beginWorkspacePageTurn(turnDir, cat.snapshots[next.id] || { items: [] });
     requestAnimationFrame(() => {
-        finishTurn();
         requestAnimationFrame(() => syncAndroidWidgetHosts());
         setTimeout(() => syncAndroidWidgetHosts(), 220);
+        setTimeout(() => syncAndroidWidgetHosts(), 520);
     });
     void ensureWorkspaceExplorerDir(next);
     emitPageChange(next.id);
     return true;
 };
 
+/**
+ * Move a live tile to another Side preserving its id/appearance.
+ * INVARIANT: the target side must be the active side (drag flips sides before drop).
+ */
+export const moveSpeedDialItemToWorkspace = (
+    sourceId: string,
+    targetId: string,
+    item: SpeedDialItem,
+    cell: [number, number]
+): SpeedDialItem | null => {
+    flushPendingWorkspaceSwitch();
+    if (!item?.id || !targetId) return null;
+    if (getActiveWorkspaceId() !== targetId) return null;
+    const packed: SpeedDialPersistedItem = {
+        ...packSpeedDialItem(item),
+        cell: [Number(cell?.[0]) || 0, Number(cell?.[1]) || 0]
+    };
+    if (sourceId && sourceId !== targetId) {
+        const cat = readCatalog();
+        const snap = cat.snapshots[sourceId];
+        if (snap && Array.isArray(snap.items)) {
+            const next = snap.items.filter((row) => row?.id !== packed.id);
+            if (next.length !== snap.items.length) {
+                snap.items = next;
+                writeCatalog(cat);
+            }
+        }
+    }
+    return restorePackedSpeedDialItem(packed);
+};
+
 export const switchWorkspaceByDelta = (delta: number): boolean => {
     const cat = readCatalog();
-    if (cat.pages.length < 2) return false;
+    if (cat.pages.length < 2 || !delta) return false;
     const idx = Math.max(0, cat.pages.findIndex((p) => p.id === cat.activeId));
     const next = cat.pages[(idx + delta + cat.pages.length) % cat.pages.length];
-    return switchWorkspacePage(next.id);
+    return switchWorkspacePage(next.id, delta);
 };
 
 /** First boot: treat the current grid as side-a; ensure Explorer folders. */

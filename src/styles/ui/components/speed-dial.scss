@@ -767,12 +767,6 @@
             grid-column: 1 / -1;
         }
 
-        &[data-ws-turning] .speed-dial-grid {
-            transform-origin: 50% 50%;
-            backface-visibility: hidden;
-            will-change: transform, opacity;
-        }
-
         .speed-dial-grid--turn-ghost {
             pointer-events: none;
             z-index: 3;
@@ -782,6 +776,9 @@
         .speed-dial-grid--turn-ghost * {
             pointer-events: none !important;
         }
+        /* WHY: nested `.speed-dial-root .sd-widget-host:not(...)` sets auto
+         * !important; ghost must beat that specificity or it steals hover from
+         * live widgets and triggers handle transitions mid-turn. */
     }
 
     /* Suppress UA focus ring on orient host (`tabIndex` + programmatic focus for paste). */
@@ -2772,4 +2769,155 @@ html[data-theme="light"] .sd-icon-picker,
     block-size: 2.2rem;
     object-fit: contain;
 }
+}
+@layer components {
+    /* Top-layer drag clone: independent of active Side, orientation, and root clipping. */
+    .speed-dial-root.sd-drag-root.sd-drag-layer {
+        position: fixed !important;
+        inset: 0 !important;
+        display: block !important;
+        inline-size: auto !important;
+        block-size: auto !important;
+        min-inline-size: 0 !important;
+        min-block-size: 0 !important;
+        max-inline-size: none !important;
+        max-block-size: none !important;
+        overflow: visible !important;
+        perspective: none !important;
+        transform-style: flat !important;
+        transform: none !important;
+        background: transparent !important;
+        pointer-events: none !important;
+        contain: none !important;
+        z-index: 2147483000 !important;
+    }
+
+    .sd-drag-clone {
+        position: fixed !important;
+        left: 0 !important;
+        top: 0 !important;
+        z-index: 2 !important;
+        overflow: visible !important;
+        pointer-events: none !important;
+        transform-origin: 0 0 !important;
+        will-change: transform !important;
+    }
+
+    .speed-dial-root.sd-drag-root .sd-drag-clone-grid {
+        display: block !important;
+        position: absolute !important;
+        inset: 0 !important;
+        inline-size: 100% !important;
+        block-size: 100% !important;
+        min-inline-size: 0 !important;
+        min-block-size: 0 !important;
+        max-inline-size: none !important;
+        max-block-size: none !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        border: 0 !important;
+        border-radius: 0 !important;
+        background: transparent !important;
+        box-shadow: none !important;
+        overflow: visible !important;
+        contain: none !important;
+        pointer-events: none !important;
+        transform: none !important;
+        opacity: 1 !important;
+        z-index: auto !important;
+        grid-template-columns: none !important;
+        grid-template-rows: none !important;
+        gap: 0 !important;
+    }
+
+    .sd-drag-clone,
+    .sd-drag-clone * {
+        pointer-events: none !important;
+    }
+
+    .sd-drag-clone .ui-ws-item:hover,
+    .sd-drag-clone .ui-ws-item:active {
+        scale: 1 !important;
+    }
+
+    /* Keep the resting widget chrome pill; only resize handles must not show in the clone. */
+    .sd-drag-clone .sd-widget-resize {
+        display: none !important;
+    }
+    .sd-drag-clone .sd-widget-chrome::before {
+        transition: none !important;
+    }
+
+    .sd-drag-clone .ui-ws-item[data-layer="icons"]:not(.sd-widget-host):not([data-widget]) {
+        filter: drop-shadow(0 12px 22px rgb(0 0 0 / 0.32));
+    }
+
+    .speed-dial-root [data-sd-drag-hidden],
+    .speed-dial-root [data-sd-drag-hidden] * {
+        pointer-events: none !important;
+    }
+
+    /* Side collision hint: left/right edge glow + dwell progress. */
+    .sd-side-collision-hint {
+        position: fixed !important;
+        top: 0 !important;
+        bottom: 0 !important;
+        inline-size: clamp(28px, 7vw, 68px) !important;
+        pointer-events: none !important;
+        z-index: 3 !important;
+        visibility: visible;
+        opacity: 0;
+        transition: opacity 140ms ease;
+    }
+    .sd-side-collision-hint[data-side="left"] {
+        left: 0 !important;
+        right: auto !important;
+    }
+    .sd-side-collision-hint[data-side="right"] {
+        right: 0 !important;
+        left: auto !important;
+    }
+    .sd-side-collision-hint[data-active] {
+        opacity: 0.72;
+    }
+    .sd-side-collision-hint[data-side="left"][data-active] {
+        box-shadow: inset 34px 0 38px -16px color-mix(in oklab, #4da3ff 88%, transparent);
+    }
+    .sd-side-collision-hint[data-side="right"][data-active] {
+        box-shadow: inset -34px 0 38px -16px color-mix(in oklab, #4da3ff 88%, transparent);
+    }
+    .sd-side-collision-hint__fill {
+        display: block;
+        inline-size: 100%;
+        block-size: 100%;
+        transform-origin: left center;
+        transform: scaleX(0.15);
+        opacity: 0.55;
+        filter: drop-shadow(0 0 16px color-mix(in oklab, #4da3ff 72%, transparent));
+        background: linear-gradient(90deg, color-mix(in oklab, #4da3ff 72%, transparent), transparent);
+    }
+    .sd-side-collision-hint[data-side="right"] .sd-side-collision-hint__fill {
+        transform-origin: right center;
+        background: linear-gradient(270deg, color-mix(in oklab, #4da3ff 72%, transparent), transparent);
+    }
+    .sd-side-collision-hint[data-holding] .sd-side-collision-hint__fill {
+        animation: sd-side-collision-hold 420ms linear forwards;
+        opacity: 1;
+    }
+    .sd-side-collision-hint[data-locked] .sd-side-collision-hint__fill {
+        animation: none;
+        transform: scaleX(1);
+        opacity: 1;
+    }
+
+    @keyframes sd-side-collision-hold {
+        from {
+            transform: scaleX(0.15);
+            opacity: 0.55;
+        }
+        to {
+            transform: scaleX(1);
+            opacity: 1;
+        }
+    }
 }

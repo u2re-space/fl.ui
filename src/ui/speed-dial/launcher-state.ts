@@ -1864,6 +1864,36 @@ export const addSpeedDialItem = (item: SpeedDialItem) => {
     return item;
 };
 
+/**
+ * Insert a packed tile into the active Side without changing its id (cross-Side drag move).
+ * The meta registry keeps the source appearance; the packed row is a durable fallback.
+ */
+export const restorePackedSpeedDialItem = (packed: SpeedDialPersistedItem): SpeedDialItem | null => {
+    if (!packed?.id) return null;
+    markUserEditedBeforeHydrate();
+    const record: SpeedDialRecord = {
+        id: packed.id,
+        cell: observe(ensureCell(packed.cell)),
+        icon: String(packed.icon || "sparkle"),
+        label: String(packed.label || "Shortcut"),
+        action: String(packed.action || "open-view")
+    };
+    const item = createStatefulItem(record);
+    const incoming: SpeedDialItemMeta = {
+        action: record.action,
+        ...packSpeedDialMetaPlain(packed.meta)
+    };
+    ensureSpeedDialMeta(packed.id, incoming);
+    const index = speedDialItems?.findIndex?.((entry) => entry?.id === packed.id) ?? -1;
+    if (index >= 0) speedDialItems.splice(index, 1, observe(item) as any);
+    else speedDialItems?.push?.(observe(item) as any);
+    syncMetaActionFromItem(item);
+    persistSpeedDialItems();
+    persistSpeedDialMeta();
+    emitSpeedDialMutation(index >= 0 ? "update" : "add", packed.id);
+    return item;
+};
+
 export type LauncherAppPinPayload = {
     packageName: string;
     label: string;
