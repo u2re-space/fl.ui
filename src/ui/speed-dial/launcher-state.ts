@@ -1291,7 +1291,10 @@ export const captureSpeedDialSnapshot = (): SpeedDialSnapshot => ({
     items: (speedDialItems || []).map((item) => packSpeedDialItem(item))
 });
 
-export const applySpeedDialSnapshot = (snapshot: SpeedDialSnapshot | null | undefined): void => {
+export const applySpeedDialSnapshot = (
+    snapshot: SpeedDialSnapshot | null | undefined,
+    persistNow = true
+): void => {
     markUserEditedBeforeHydrate();
     const rows = Array.isArray(snapshot?.items) ? snapshot!.items : [];
     const nextItems: SpeedDialItem[] = [];
@@ -1322,8 +1325,10 @@ export const applySpeedDialSnapshot = (snapshot: SpeedDialSnapshot | null | unde
         const merged = mergeMetaKeepingAppearance(getSpeedDialMeta(raw.id), incoming);
         ensureSpeedDialMeta(raw.id, merged);
     }
-    persistSpeedDialItems();
-    persistSpeedDialMeta();
+    if (persistNow) {
+        persistSpeedDialItems();
+        persistSpeedDialMeta();
+    }
 };
 
 const metaNumber = (value: unknown, fallback: number): number => {

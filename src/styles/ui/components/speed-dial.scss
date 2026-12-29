@@ -653,12 +653,13 @@
         pointer-events: none;
         padding: 0;
         margin: 0;
-        opacity: 0.08;
-        transition: opacity 140ms ease;
+        /* WHY: fallback canvas is shown immediately unless native overlay confirms. */
+        opacity: 1;
+        transition: none;
     }
 
-    .sd-widget-host[data-widget="android"][data-native-visible="0"] .sd-widget--android {
-        opacity: 1;
+    .sd-widget-host[data-widget="android"][data-native-visible="1"] .sd-widget--android {
+        opacity: 0.08;
     }
 
     .sd-widget--android .sd-widget__preview {
@@ -775,6 +776,26 @@
         .speed-dial-grid--turn-ghost,
         .speed-dial-grid--turn-ghost * {
             pointer-events: none !important;
+        }
+
+        /* Page-turn perf: drop composite-heavy glass/shadow layers while grids slide. */
+        .speed-dial-root.sd-turn-active .ui-ws-item-icon,
+        .speed-dial-root.sd-turn-active .ui-ws-item-icon-under,
+        .speed-dial-root.sd-turn-active .sd-widget,
+        .speed-dial-root.sd-turn-active .ui-ws-item-icon-under {
+            display: none !important;
+        }
+        .speed-dial-root.sd-turn-active .ui-ws-item-label,
+        .speed-dial-root.sd-turn-active .ui-ws-item-label * {
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
+            box-shadow: none !important;
+            filter: none !important;
+            text-shadow: none !important;
+            transition: none !important;
+        }
+        .speed-dial-root.sd-turn-active .ui-ws-item {
+            transition: none !important;
         }
         /* WHY: nested `.speed-dial-root .sd-widget-host:not(...)` sets auto
          * !important; ghost must beat that specificity or it steals hover from
@@ -1388,7 +1409,7 @@
                  * `--sd-label-max` so long titles can center + ellipsize instead of clipping.
                  */
                 --sd-label-gap: 0.8rem;
-                --sd-label-max: min(calc(var(--tile-size, 3.5rem) * 2.85), min(94vw, 10.5rem));
+                --sd-label-max: min(calc(var(--tile-size, 3.5rem) * 2.85), min(30vw, 10.5rem));
                 /* WHY: Capacitor WebView has no CSS `translate` — `transform: none` parked captions under tiles. */
                 --sd-label-shift: calc((var(--tile-size, 4rem) * 0.5) + var(--sd-label-gap));
                 aspect-ratio: auto;
@@ -1427,7 +1448,9 @@
                 &.ui-ws-item-label span {
                     pointer-events: none !important;
                     display: block;
+                    box-sizing: border-box;
                     inline-size: auto;
+                    min-inline-size: 0;
                     max-inline-size: 100%;
                     margin-inline: auto;
                     text-align: center;
@@ -2846,6 +2869,10 @@ html[data-theme="light"] .sd-icon-picker,
     }
     .sd-drag-clone .sd-widget-chrome::before {
         transition: none !important;
+    }
+    .sd-drag-clone .sd-widget--android,
+    .sd-drag-clone [data-native-visible="1"] .sd-widget--android {
+        opacity: 1 !important;
     }
 
     .sd-drag-clone .ui-ws-item[data-layer="icons"]:not(.sd-widget-host):not([data-widget]) {

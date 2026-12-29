@@ -13,6 +13,8 @@ import {
     captureSpeedDialSnapshot,
     cloneSpeedDialItemPacked,
     packSpeedDialItem,
+    persistSpeedDialItems,
+    persistSpeedDialMeta,
     restorePackedSpeedDialItem,
     persistSpeedDialIconBlob,
     findNextFreeCellInSnapshot,
@@ -254,6 +256,7 @@ const cancelAnimations = (animations: readonly Animation[]): void => {
 
 const stopWorkspaceTurn = (root: HTMLElement | null): void => {
     if (!root) return;
+    root.classList.remove("sd-turn-active");
     const prev = activeWorkspaceTurns.get(root);
     if (!prev) return;
     activeWorkspaceTurns.delete(root);
@@ -270,17 +273,17 @@ const liveTurnGrids = (root: HTMLElement): HTMLElement[] =>
 
 const animateTurnIn = (root: HTMLElement, dir: number): Animation[] => {
     const animations: Animation[] = [];
-    const fromTransform = `translateX(${dir * 24}%)`;
+    const fromTransform = `translateX(${dir * 100}%)`;
     for (const grid of liveTurnGrids(root)) {
         try {
             animations.push(
                 grid.animate(
                     [
-                        { transform: fromTransform, opacity: 0.35 },
-                        { transform: "translateX(0%)", opacity: 1 }
+                        { transform: fromTransform },
+                        { transform: "translateX(0%)" }
                     ],
                     {
-                        duration: 280,
+                        duration: 240,
                         easing: "cubic-bezier(0.2, 0.8, 0.2, 1)"
                     }
                 )
@@ -303,15 +306,25 @@ const flushPendingWorkspaceSwitch = (): void => {
     pendingWorkspaceSwitch = null;
     if (pending.timer !== null) clearTimeout(pending.timer);
     cancelAnimations(pending.animations);
-    applySpeedDialSnapshot(pending.snapshot);
+    applySpeedDialSnapshot(pending.snapshot, false);
     const root = resolveWorkspaceTurnRoot() || pending.root;
-    if (!root || !root.isConnected) return;
+    if (!root || !root.isConnected) {
+        persistSpeedDialItems();
+        persistSpeedDialMeta();
+        return;
+    }
     if (prefersReducedMotion()) {
-            return;
+        root.classList.remove("sd-turn-active");
+        persistSpeedDialItems();
+        persistSpeedDialMeta();
+        return;
     }
     const incoming = animateTurnIn(root, pending.dir);
     if (!incoming.length) {
-            return;
+        root.classList.remove("sd-turn-active");
+        persistSpeedDialItems();
+        persistSpeedDialMeta();
+        return;
     }
     const token = ++workspaceTurnSeq;
     const state: WorkspaceTurnState = { token, root, animations: incoming, timer: null };
@@ -320,11 +333,15 @@ const flushPendingWorkspaceSwitch = (): void => {
         if (activeWorkspaceTurns.get(root)?.token !== token) return;
         activeWorkspaceTurns.delete(root);
         if (state.timer !== null) clearTimeout(state.timer);
-            cancelAnimations(incoming);
+        cancelAnimations(incoming);
+        root.classList.remove("sd-turn-active");
+        persistSpeedDialItems();
+        persistSpeedDialMeta();
+        syncAndroidWidgetHosts(root);
     };
     const done = Promise.all(incoming.map((animation) => animation.finished.catch(() => undefined)));
     const watchdog = new Promise<void>((resolve) => {
-        state.timer = setTimeout(resolve, 620);
+        state.timer = setTimeout(resolve, 560);
     });
     void Promise.race([done, watchdog]).then(cleanup);
 };
@@ -347,15 +364,16 @@ const beginWorkspacePageTurn = (
     }
     flushPendingWorkspaceSwitch();
     stopWorkspaceTurn(root);
+    root.classList.add("sd-turn-active");
     const outAnimations: Animation[] = [];
-    const outTransform = `translateX(${-dir * 24}%)`;
+    const outTransform = `translateX(${-dir * 100}%)`;
     for (const grid of liveTurnGrids(root)) {
         try {
             outAnimations.push(
                 grid.animate(
                     [
-                        { transform: "translateX(0%)", opacity: 1 },
-                        { transform: outTransform, opacity: 0 }
+                        { transform: "translateX(0%)" },
+                        { transform: outTransform }
                     ],
                     {
                         duration: 160,
@@ -386,7 +404,7 @@ const beginWorkspacePageTurn = (
     };
     const done = Promise.all(outAnimations.map((animation) => animation.finished.catch(() => undefined)));
     const watchdog = new Promise<void>((resolve) => {
-        pending.timer = setTimeout(resolve, 260);
+        pending.timer = setTimeout(resolve, 220);
     });
     void Promise.race([done, watchdog]).then(finish);
 };

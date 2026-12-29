@@ -265,8 +265,17 @@ const shouldHideShapedUnder = (icon: HTMLElement): boolean => {
 
 const findShapedUnder = (icon: HTMLElement): HTMLElement | null => {
     const id = icon.dataset.id;
+    if (!id) return null;
+    const prev = icon.previousElementSibling;
+    if (
+        prev instanceof HTMLElement &&
+        prev.classList.contains("ui-ws-item-icon-under") &&
+        prev.dataset.id === id
+    ) {
+        return prev;
+    }
     const parent = icon.parentElement;
-    if (!id || !parent) return null;
+    if (!parent) return null;
     for (const child of parent.children) {
         if (
             child instanceof HTMLElement &&
@@ -375,6 +384,11 @@ const usedGridLine = (el: HTMLElement, axis: "column" | "row"): string => {
     return fromData && fromData !== "auto" ? fromData : "";
 };
 
+const setStyleIfChanged = (el: HTMLElement, prop: string, value: string, priority = ""): void => {
+    if (el.style.getPropertyValue(prop) === value) return;
+    el.style.setProperty(prop, value, priority);
+};
+
 const stampItemGridLine = (
     el: HTMLElement,
     visualCell: GridCell,
@@ -382,49 +396,49 @@ const stampItemGridLine = (
 ): void => {
     const col = visualCell[0] + 1;
     const row = visualCell[1] + 1;
-    el.dataset.cellColumn = String(col);
-    el.dataset.cellRow = String(row);
-    el.style.setProperty("--cell-column", String(col));
-    el.style.setProperty("--cell-row", String(row));
+    const colS = String(col);
+    const rowS = String(row);
+    if (el.dataset.cellColumn !== colS) el.dataset.cellColumn = colS;
+    if (el.dataset.cellRow !== rowS) el.dataset.cellRow = rowS;
+    setStyleIfChanged(el, "--cell-column", colS);
+    setStyleIfChanged(el, "--cell-row", rowS);
     if (el.dataset.layer !== "labels") return;
     /* WHY: labels still pin 1×1 — widgets use `--cs-grid-*` like icon tiles. */
-    el.style.setProperty("grid-column", `${col} / span 1`, "important");
-    el.style.setProperty("grid-row", `${row} / span 1`, "important");
+    setStyleIfChanged(el, "grid-column", `${col} / span 1`, "important");
+    setStyleIfChanged(el, "grid-row", `${row} / span 1`, "important");
 };
 
 /** WHY: under-glow is a grid sibling — CSS-anchor + `grid-column:unset` left it 0×0 on WebView. */
 const stampShapedUnderCell = (icon: HTMLElement): void => {
     if (icon.dataset.layer !== "icons") return;
     const id = icon.dataset.id;
-    const parent = icon.parentElement;
-    if (!id || !parent) return;
+    if (!id) return;
     const col = usedGridLine(icon, "column");
     const row = usedGridLine(icon, "row");
     if (!col && !row) return;
+    const under = findShapedUnder(icon);
+    if (!under) return;
     /* WHY: do not getComputedStyle here — forced layout mid-M() insert crashed Capacitor. */
     const tile = icon.style.getPropertyValue("--tile-size").trim();
     const shape = icon.getAttribute("data-shape") || "";
-    parent.querySelectorAll<HTMLElement>(":scope > .ui-ws-item-icon-under").forEach((under) => {
-        if (under.dataset.id !== id) return;
-        under.setAttribute("data-shape", shape);
-        const geo = under.querySelector<HTMLElement>(".underlying-shadow-geometry");
-        if (geo) geo.setAttribute("data-shape", shape);
-        if (col) {
-            under.style.setProperty("--cell-column", col);
-            under.style.setProperty("grid-column", `${col} / span 1`, "important");
-            under.dataset.cellColumn = col;
-        }
-        if (row) {
-            under.style.setProperty("--cell-row", row);
-            under.style.setProperty("grid-row", `${row} / span 1`, "important");
-            under.dataset.cellRow = row;
-        }
-        const x = icon.style.getPropertyValue("--cell-x");
-        const y = icon.style.getPropertyValue("--cell-y");
-        if (x) under.style.setProperty("--cell-x", x);
-        if (y) under.style.setProperty("--cell-y", y);
-        if (tile) under.style.setProperty("--tile-size", tile);
-    });
+    if (under.getAttribute("data-shape") !== shape) under.setAttribute("data-shape", shape);
+    const geo = under.querySelector<HTMLElement>(".underlying-shadow-geometry");
+    if (geo && geo.getAttribute("data-shape") !== shape) geo.setAttribute("data-shape", shape);
+    if (col) {
+        setStyleIfChanged(under, "--cell-column", col);
+        setStyleIfChanged(under, "grid-column", `${col} / span 1`, "important");
+        if (under.dataset.cellColumn !== col) under.dataset.cellColumn = col;
+    }
+    if (row) {
+        setStyleIfChanged(under, "--cell-row", row);
+        setStyleIfChanged(under, "grid-row", `${row} / span 1`, "important");
+        if (under.dataset.cellRow !== row) under.dataset.cellRow = row;
+    }
+    const x = icon.style.getPropertyValue("--cell-x");
+    const y = icon.style.getPropertyValue("--cell-y");
+    if (x) setStyleIfChanged(under, "--cell-x", x);
+    if (y) setStyleIfChanged(under, "--cell-y", y);
+    if (tile) setStyleIfChanged(under, "--tile-size", tile);
 };
 
 const applyVisualCell = (el: HTMLElement, item: SpeedDialItem, root?: HTMLElement | null): void => {
@@ -434,45 +448,62 @@ const applyVisualCell = (el: HTMLElement, item: SpeedDialItem, root?: HTMLElemen
     const [columns, rows] = layout;
     const lx = Math.max(0, Math.min(columns - 1, logicalCell[0]));
     const ly = Math.max(0, Math.min(rows - 1, logicalCell[1]));
-    el.dataset.cellX = String(logicalCell[0]);
-    el.dataset.cellY = String(logicalCell[1]);
-    // WHY: `.ui-launcher-grid` places via `--cell-x/y` + `--orient`; SpeedDial.scss
-    // also uses 1-based `--cell-column`. Keep both in lockstep with persisted cells.
-    el.style.setProperty("--cell-x", String(logicalCell[0]));
-    el.style.setProperty("--cell-y", String(logicalCell[1]));
-    el.style.setProperty("--p-cell-x", String(logicalCell[0]));
-    el.style.setProperty("--p-cell-y", String(logicalCell[1]));
     const [spanCols, spanRows] = getItemSpan(item.id);
     const fitLogicalCols = Math.max(1, Math.min(spanCols, columns - lx));
     const fitLogicalRows = Math.max(1, Math.min(spanRows, rows - ly));
     const [fitX, fitY] = logicalToVisualSpan([fitLogicalCols, fitLogicalRows], orient);
     const visualOrigin = logicalCellToVisualOrigin([lx, ly], [fitLogicalCols, fitLogicalRows], layout, orient);
-    el.style.setProperty("--cell-span-x", String(fitX));
-    el.style.setProperty("--cell-span-y", String(fitY));
-    stampItemGridLine(el, visualOrigin, [fitX, fitY]);
-    if (el.dataset.layer === "labels") el.removeAttribute("data-spanned");
-    else el.toggleAttribute("data-spanned", fitX > 1 || fitY > 1);
     const widgetKind = getSpeedDialWidgetKind(item);
-    if (widgetKind) {
-        el.setAttribute("data-widget", widgetKind);
-        if (el.dataset.layer === "icons") el.dataset.widgetOrient = String(orient);
-        else delete el.dataset.widgetOrient;
+    const sig = `${orient}|${columns}x${rows}|${logicalCell[0]},${logicalCell[1]}|${lx},${ly}|${fitX}x${fitY}|${visualOrigin[0]},${visualOrigin[1]}|${widgetKind || ""}|${el.dataset.layer || ""}`;
+    const cellAlreadyStamped =
+        el.dataset.sdcellsig === sig &&
+        el.style.getPropertyValue("--cell-column") !== "" &&
+        el.style.getPropertyValue("--cell-x") !== "";
+    if (!cellAlreadyStamped) {
+        el.dataset.sdcellsig = sig;
+        const cellX = String(logicalCell[0]);
+        const cellY = String(logicalCell[1]);
+        if (el.dataset.cellX !== cellX) el.dataset.cellX = cellX;
+        if (el.dataset.cellY !== cellY) el.dataset.cellY = cellY;
+        // WHY: `.ui-launcher-grid` places via `--cell-x/y` + `--orient`; SpeedDial.scss
+        // also uses 1-based `--cell-column`. Keep both in lockstep with persisted cells.
+        setStyleIfChanged(el, "--cell-x", cellX);
+        setStyleIfChanged(el, "--cell-y", cellY);
+        setStyleIfChanged(el, "--p-cell-x", cellX);
+        setStyleIfChanged(el, "--p-cell-y", cellY);
+        setStyleIfChanged(el, "--cell-span-x", String(fitX));
+        setStyleIfChanged(el, "--cell-span-y", String(fitY));
+        stampItemGridLine(el, visualOrigin, [fitX, fitY]);
+    }
+    /* Always repair semantic attrs — Lure can re-apply attributes after ref. */
+    if (el.dataset.layer === "labels") {
+        if (el.hasAttribute("data-spanned")) el.removeAttribute("data-spanned");
     } else {
-        el.removeAttribute("data-widget");
-        delete el.dataset.widgetOrient;
+        el.toggleAttribute("data-spanned", fitX > 1 || fitY > 1);
+    }
+    if (widgetKind) {
+        if (el.getAttribute("data-widget") !== widgetKind) el.setAttribute("data-widget", widgetKind);
+        if (el.dataset.layer === "icons") {
+            if (el.dataset.widgetOrient !== String(orient)) el.dataset.widgetOrient = String(orient);
+        } else if ("widgetOrient" in el.dataset) delete el.dataset.widgetOrient;
+    } else {
+        if (el.hasAttribute("data-widget")) el.removeAttribute("data-widget");
+        if ("widgetOrient" in el.dataset) delete el.dataset.widgetOrient;
     }
     if (el.dataset.layer === "labels") {
         /* INVARIANT: captions stay under the plate. Measuring wrap height vs dock
          * flipped long titles (`Edge`, `Messages`) to `above` and onto the icon. */
-        el.dataset.labelPlacement = "below";
+        if (el.dataset.labelPlacement !== "below") el.dataset.labelPlacement = "below";
     }
     if (el.dataset.layer === "icons") {
         stampTileHostAttrs(el, item);
-        ensureShapedUnderSibling(el, item);
+        const under = findShapedUnder(el);
+        if (!under) ensureShapedUnderSibling(el, item);
+        else stampShapedUnderCell(el);
     }
 };
-
 const scheduleLabelPlacementSync = (root: HTMLElement): void => {
+    if (root.classList.contains("sd-turn-active")) return;
     if (root.dataset.labelPlacementFrame === "pending") return;
     root.dataset.labelPlacementFrame = "pending";
     const sync = (): void => {
@@ -493,14 +524,14 @@ const scheduleLabelPlacementSync = (root: HTMLElement): void => {
             /* WHY: copy only stamped lines. Computed auto from a missing `--cell-column`
              * would slide this caption onto the next packed neighbor. */
             if (col) {
-                node.style.setProperty("--cell-column", col);
-                node.style.setProperty("grid-column", `${col} / span 1`, "important");
-                node.dataset.cellColumn = col;
+                setStyleIfChanged(node, "--cell-column", col);
+                setStyleIfChanged(node, "grid-column", `${col} / span 1`, "important");
+                if (node.dataset.cellColumn !== col) node.dataset.cellColumn = col;
             }
             if (row) {
-                node.style.setProperty("--cell-row", row);
-                node.style.setProperty("grid-row", `${row} / span 1`, "important");
-                node.dataset.cellRow = row;
+                setStyleIfChanged(node, "--cell-row", row);
+                setStyleIfChanged(node, "grid-row", `${row} / span 1`, "important");
+                if (node.dataset.cellRow !== row) node.dataset.cellRow = row;
             }
             ensureShapedUnderSibling(icon, item || { id: icon.dataset.id || "" });
         });
@@ -1315,7 +1346,7 @@ const attachItemNode = (item: SpeedDialItem, el?: HTMLElement | null, interactiv
         } else {
             applyVisualCell(el, item, root);
         }
-        ensureShapedUnderSibling(el, item);
+        if (!findShapedUnder(el)) ensureShapedUnderSibling(el, item);
         if (!shouldHideShapedUnder(el) && !findShapedUnder(el)) {
             afterYield(() => ensureShapedUnderSibling(el, item));
             if (typeof globalThis.requestAnimationFrame === "function") {
@@ -2513,7 +2544,7 @@ export function SpeedDial(makeView: any) {
     const renderLabelItem = (item: SpeedDialItem) => {
         const labelRef = (item as any)?.label;
         const widgetKind = getSpeedDialWidgetKind(item);
-        return H`<div data-id=${item.id} class="ui-ws-item ui-ws-item-label" data-speed-dial-item data-layer="labels" data-widget=${widgetKind || undefined} style=${labelLayerStyle(item)} ref=${(el) => attachItemNode(item, el as HTMLElement, false, makeView)}>
+        return H`<div data-id=${item.id} class="ui-ws-item ui-ws-item-label" data-speed-dial-item data-layer="labels" style=${labelLayerStyle(item)} ref=${(el) => attachItemNode(item, el as HTMLElement, false, makeView)}>
             <span>${labelRef ?? ""}</span>
         </div>`;
     };

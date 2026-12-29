@@ -388,6 +388,26 @@ export const bindPointerInteraction = (
         clone.style.setProperty("grid-column", "auto", "important");
         clone.style.setProperty("grid-row", "auto", "important");
         clone.style.setProperty("z-index", isUnder ? "0" : isLabel ? "1" : "2", "important");
+        /* WHY: native Android widgets hide their DOM fallback while the native
+         * overlay is up; the drag clone must show the canvas fallback at once. */
+        if (clone.dataset.widget === "android" || clone.querySelector('[data-widget="android"]')) {
+            clone.dataset.nativeVisible = "0";
+            if (clone.dataset.widget === "android") clone.dataset.nativeVisible = "0";
+        }
+        /* cloneNode does not copy canvas bitmaps — copy pixels for Android previews. */
+        const sourceCanvases = original.querySelectorAll<HTMLCanvasElement>("canvas");
+        const cloneCanvases = clone.querySelectorAll<HTMLCanvasElement>("canvas");
+        sourceCanvases.forEach((source, index) => {
+            const target = cloneCanvases[index];
+            if (!target) return;
+            try {
+                target.width = source.width;
+                target.height = source.height;
+                target.getContext("2d")?.drawImage(source, 0, 0);
+            } catch {
+                /* canvas unavailable */
+            }
+        });
         return clone;
     };
 

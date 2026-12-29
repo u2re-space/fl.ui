@@ -1059,6 +1059,15 @@ const isAndroidWidgetSurfaceVisible = (
     if (interactionState === "onGrab" || interactionState === "onMoving" || interactionState === "onRelax") {
         return false;
     }
+    /* Native overlay cannot follow DOM slide: use canvas fallback during turns. */
+    const grid = node.closest<HTMLElement>(".speed-dial-grid");
+    if (grid && typeof grid.getAnimations === "function") {
+        const turning = grid.getAnimations().some((animation) => {
+            const state = animation.playState;
+            return state === "running" || state === "pending";
+        });
+        if (turning) return false;
+    }
     if (
         rect.right <= 0 ||
         rect.bottom <= 0 ||
