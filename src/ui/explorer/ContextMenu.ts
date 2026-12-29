@@ -209,6 +209,7 @@ const ensureStyle = (): void => {
             --cw-menu-fg: --u2-color-mod(var(--cw-menu-seed), 100);
             --cw-menu-bg: --u2-color-mod(var(--cw-menu-seed), 880);
             --cw-menu-border: color-mix(in oklab, --u2-color-mod(var(--cw-menu-seed), 100) 14%, transparent);
+            --cw-menu-accent: color-mix(in oklab, var(--cw-menu-fg, #fff) 68%, var(--color-primary, #5a7fff));
             position: fixed;
             box-sizing: border-box;
             min-width: 220px;
@@ -348,7 +349,7 @@ const ensureStyle = (): void => {
         button.cw-context-menu__item:focus-visible,
         .cw-context-menu button.cw-context-menu__item:focus-visible {
             outline: none !important;
-            background: color-mix(in oklab, var(--color-primary, --u2-color-mod(var(--cw-menu-seed), 550)) 16%, transparent) !important;
+            background: color-mix(in oklab, var(--cw-menu-accent, var(--color-primary, #5a7fff)) 16%, transparent) !important;
         }
 
         .cw-context-menu__item[disabled] {
@@ -388,15 +389,15 @@ const ensureStyle = (): void => {
         }
 
         .cw-context-menu__checkbox[data-checked="true"] {
-            border-color: var(--color-primary, #5a7fff);
-            background: var(--color-primary, #5a7fff);
+            border-color: var(--cw-menu-accent, var(--color-primary, #5a7fff));
+            background: var(--cw-menu-accent, var(--color-primary, #5a7fff));
         }
 
         .cw-context-menu__checkbox[data-checked="true"]::after {
             content: "";
             inline-size: 0.3rem;
             block-size: 0.58rem;
-            border: solid var(--color-on-primary, #fff);
+            border: solid var(--cw-menu-bg, var(--color-surface, #111));
             border-width: 0 0.14rem 0.14rem 0;
             transform: rotate(45deg) translate(-0.03rem, -0.05rem);
         }

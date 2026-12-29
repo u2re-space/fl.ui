@@ -12,6 +12,8 @@
         --cal-on-surface: var(--color-on-surface);
         --cal-outline: color-mix(in oklab, var(--color-outline-variant) 80%, transparent);
         --cal-hover: color-mix(in oklab, var(--color-on-surface) 8%, transparent);
+        /* WHY: near-OLED primary is near-black; mix with surface ink for visible rings/accents. */
+        --cal-accent-visible: color-mix(in oklab, var(--color-on-surface) 68%, var(--color-primary));
 
         display: block;
         box-sizing: border-box;
@@ -92,11 +94,11 @@
 
         &:hover {
             background: var(--cal-hover);
-            color: --u2-contrast-color(var(--cal-hover));
+            color: var(--cal-on-surface);
         }
 
         &:focus-visible {
-            outline: 2px solid var(--cal-base-color);
+            outline: 2px solid var(--cal-accent-visible);
             outline-offset: 1px;
         }
     }
@@ -138,16 +140,16 @@
 
         &:hover {
             background: var(--cal-hover);
-            color: --u2-contrast-color(var(--cal-hover));
+            color: var(--cal-on-surface);
         }
 
         &:active {
-            background: color-mix(in oklab, var(--cal-hover) 160%, transparent);
-            color: --u2-contrast-color(color-mix(in oklab, var(--cal-hover) 160%, transparent));
+            background: color-mix(in oklab, var(--color-on-surface) 14%, transparent);
+            color: var(--cal-on-surface);
         }
 
         &:focus-visible {
-            outline: 2px solid var(--cal-base-color);
+            outline: 2px solid var(--cal-accent-visible);
             outline-offset: 1px;
         }
     }
@@ -212,26 +214,31 @@
 
         &:hover {
             background: var(--cal-hover);
-            color: --u2-contrast-color(var(--cal-hover));
+            color: var(--cal-on-surface);
+        }
+
+        &:active {
+            background: color-mix(in oklab, var(--color-on-surface) 14%, transparent);
+            color: var(--cal-on-surface);
         }
 
         &:focus-visible {
-            outline: 2px solid var(--cal-base-color);
+            outline: 2px solid var(--cal-accent-visible);
             outline-offset: 1px;
         }
 
         &[data-today] {
-            background: color-mix(in oklab, var(--cal-base-color) 88%, transparent);
-            color: light-dark(#ffffff, #ffffff);
+            background: color-mix(in oklab, var(--cal-accent-visible) 88%, transparent);
+            color: var(--cal-surface, light-dark(#f7f8fc, #1a1d24));
             font-weight: 700;
         }
 
         &[data-selected] {
-            box-shadow: 0 0 0 2px var(--cal-base-color) inset;
+            box-shadow: 0 0 0 2px var(--cal-accent-visible) inset;
         }
 
         &[data-today][data-selected] {
-            box-shadow: 0 0 0 2px color-mix(in oklab, var(--cal-base-color) 70%, #fff 20%) inset;
+            box-shadow: 0 0 0 2px color-mix(in oklab, var(--cal-accent-visible) 70%, #fff 20%) inset;
         }
     }
 
@@ -265,7 +272,7 @@
         }
 
         &:focus-visible {
-            outline: 2px solid var(--cal-base-color);
+            outline: 2px solid var(--cal-accent-visible);
             outline-offset: 1px;
         }
     }

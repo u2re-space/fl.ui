@@ -29,6 +29,7 @@ import {
 } from "./widgets";
 import { attachIconResourcePickButton } from "./icon-resource-picker";
 import { getLauncherBridgeForSpeedDial } from "./action-registry";
+import { bindColorField, colorFieldMarkup } from "./color-picker";
 
 /** WHY: Match context-menu pin — Settings may not have applied data-theme yet. */
 function resolveEditorTheme(): "light" | "dark" {
@@ -102,6 +103,10 @@ export type ShortcutEditorDraft = {
     iconDisplay: IconDisplayMode | string;
     /** Resource for non-glyph modes (URL / data: / android-icon:) */
     iconUrl: string;
+    /** Plate background color (#rrggbb or auto). */
+    figureColor?: string;
+    /** Masked glyph color (#rrggbb or auto). */
+    iconColor?: string;
     /**
      * Per-tile bitmap zoom: `auto` | `compact` | `fit` | `fill` | `zoom` | `max` | `ultra` | `extreme`.
      */
@@ -249,6 +254,8 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
                         ).join("")}
                     </select>
                 </div>
+                ${colorFieldMarkup({ id: "sd-edit-figure-color", name: "figureColor", label: "Figure background" })}
+                ${colorFieldMarkup({ id: "sd-edit-icon-color", name: "iconColor", label: "Masked icon color" })}
                 <div class="modal-field">
                     <label for="sd-edit-icon-scale">Icon scale (inside plate)</label>
                     <select id="sd-edit-icon-scale" name="iconScale">
@@ -375,6 +382,9 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
     const iconUrlInput = form?.querySelector('input[name="iconUrl"]') as HTMLInputElement | null;
     const shapeSelect = form?.querySelector('select[name="shape"]') as HTMLSelectElement | null;
     const iconScaleSelect = form?.querySelector('select[name="iconScale"]') as HTMLSelectElement | null;
+    const figureColorField = form ? bindColorField(form, "figureColor") : null;
+    const iconColorField = form ? bindColorField(form, "iconColor") : null;
+    const iconColorFieldWrap = form?.querySelector('[data-field="iconColor"]') as HTMLElement | null;
     const actionSelect = form?.querySelector('select[name="action"]') as HTMLSelectElement | null;
     const viewSelect = form?.querySelector('select[name="view"]') as HTMLSelectElement | null;
     const hrefInput = form?.querySelector('input[name="href"]') as HTMLInputElement | null;
@@ -437,6 +447,8 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
     const shapeVal = asDraftText(initial.shape, "squircle").toLowerCase();
     const iconDisplayVal = normalizeIconDisplay(initial.iconDisplay) || "glyph";
     const iconScaleVal = normalizeItemIconBitmapScale(initial.iconScale);
+    figureColorField?.set(initial.figureColor);
+    iconColorField?.set(initial.iconColor);
     const olt = asDraftText(initial.openLinkTarget, defaultOpenLinkTargetForHref(initial.href)).toLowerCase();
     const widgetKindVal = asDraftText(initial.widgetKind, "clock").toLowerCase();
     if (widgetKindSelect) {
@@ -706,6 +718,10 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
             if (display === "glyph") iconUrlField.setAttribute("hidden", "");
             else iconUrlField.removeAttribute("hidden");
         }
+        if (iconColorFieldWrap) {
+            if (display === "masked" || display === "masked-inverse") iconColorFieldWrap.removeAttribute("hidden");
+            else iconColorFieldWrap.setAttribute("hidden", "");
+        }
         /* Prefill Open-link from view when switching to link action with empty href. */
         if (effectiveAction === "open-link" && hrefInput && !String(hrefInput.value || "").trim()) {
             const fromView = synthesizeViewHref(String(viewSelect?.value || viewValue || ""), currentOpenTarget());
@@ -815,6 +831,8 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
             shape: String(shapeSelect?.value || "squircle").toLowerCase(),
             iconDisplay: normalizeIconDisplay(iconDisplaySelect?.value) || "glyph",
             iconUrl: String(iconUrlInput?.value || "").trim(),
+            figureColor: figureColorField?.get() || "auto",
+            iconColor: iconColorField?.get() || "auto",
             iconScale: normalizeItemIconBitmapScale(iconScaleSelect?.value),
             packageName: String(launchPackageSelect?.value ?? packageValue ?? "").trim(),
             componentName: String(launchComponentInput?.value ?? componentValue ?? "").trim(),

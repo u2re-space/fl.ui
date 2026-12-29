@@ -1,4 +1,5 @@
 import { afterYield } from "@fest-lib/core";
+import { normalizeColorSetting, resolveColorCss } from "./color-picker";
 /*
  * Filename: tile-icon.ts
  * FullPath: modules/projects/fl.ui/src/ui/speed-dial/tile-icon.ts
@@ -296,4 +297,32 @@ export function inferIconDisplay(input: {
      */
     if (url && !isAutoLinkFaviconUrl(url)) return "colored";
     return "glyph";
+}
+
+/** Apply per-tile figure/icon colors as CSS variables (auto/default clears). */
+export function applyTileColorsToElement(
+    el: HTMLElement | null | undefined,
+    colors: { figureColor?: unknown; iconColor?: unknown }
+): void {
+    if (!el) return;
+    const figure = resolveColorCss(colors.figureColor);
+    if (figure) {
+        el.style.setProperty("--sd-figure-bg", figure);
+        el.dataset.figureColor = "1";
+    } else {
+        el.style.removeProperty("--sd-figure-bg");
+        delete el.dataset.figureColor;
+    }
+    const icon = resolveColorCss(colors.iconColor);
+    if (icon) {
+        el.style.setProperty("--sd-icon-color", icon);
+        el.dataset.iconColor = "1";
+    } else {
+        el.style.removeProperty("--sd-icon-color");
+        delete el.dataset.iconColor;
+    }
+}
+
+export function normalizeTileFigureColor(raw: unknown): string {
+    return normalizeColorSetting(raw);
 }

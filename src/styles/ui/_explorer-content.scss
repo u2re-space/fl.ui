@@ -43,6 +43,15 @@
 
             outline: none 0px transparent;
             border: none 0px transparent;
+            /*
+             * WHY: on near-OLED wallpapers --color-primary is near-black and vanished as
+             * checkbox/selection accent on dark surfaces; keep hue but guarantee contrast.
+             */
+            --explorer-accent-visible: color-mix(
+                in oklab,
+                var(--color-on-surface, #e8eaed) 68%,
+                var(--color-primary, #5a7fff)
+            );
         }
 
         .fm-grid {
@@ -170,12 +179,12 @@
                 background-color: color-mix(in oklab, var(--color-on-surface) 11%, transparent);
             }
             &:focus-visible {
-                outline: 2px solid var(--color-primary, #5a7fff);
+                outline: 2px solid var(--explorer-accent-visible, var(--color-primary, #5a7fff));
                 outline-offset: -2px;
             }
             &.row--selected {
-                background-color: color-mix(in oklab, var(--color-primary, #5a7fff) 18%, transparent);
-                box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-primary, #5a7fff) 45%, transparent);
+                background-color: color-mix(in oklab, var(--explorer-accent-visible, var(--color-primary, #5a7fff)) 18%, transparent);
+                box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--explorer-accent-visible, var(--color-primary, #5a7fff)) 45%, transparent);
             }
         }
 
@@ -199,21 +208,21 @@
             margin: 0;
             padding: 0;
             box-sizing: border-box;
-            border: 2px solid color-mix(in oklab, var(--color-primary, #5a7fff) 62%, var(--color-on-surface, #fff) 12%);
+            border: 2px solid color-mix(in oklab, var(--explorer-accent-visible, var(--color-primary, #5a7fff)) 62%, var(--color-on-surface, #fff) 12%);
             border-radius: 0.34rem;
-            background-color: color-mix(in oklab, var(--color-primary, #5a7fff) 10%, transparent);
-            color: var(--color-primary, #5a7fff);
+            background-color: color-mix(in oklab, var(--explorer-accent-visible, var(--color-primary, #5a7fff)) 10%, transparent);
+            color: var(--explorer-accent-visible, var(--color-primary, #5a7fff));
             pointer-events: auto;
             cursor: pointer;
             justify-self: center;
             align-self: center;
-            box-shadow: 0 0 0 1px color-mix(in oklab, var(--color-primary, #5a7fff) 16%, transparent);
+            box-shadow: 0 0 0 1px color-mix(in oklab, var(--explorer-accent-visible, var(--color-primary, #5a7fff)) 16%, transparent);
         }
 
         input.row-select:checked,
         input.row-select-all:checked {
-            border-color: var(--color-primary, #5a7fff);
-            background-color: var(--color-primary, #5a7fff);
+            border-color: var(--explorer-accent-visible, var(--color-primary, #5a7fff));
+            background-color: var(--explorer-accent-visible, var(--color-primary, #5a7fff));
             color: var(--color-on-primary, #fff);
         }
 
@@ -232,8 +241,8 @@
 
         input.row-select:indeterminate,
         input.row-select-all:indeterminate {
-            border-color: var(--color-primary, #5a7fff);
-            background-color: color-mix(in oklab, var(--color-primary, #5a7fff) 55%, transparent);
+            border-color: var(--explorer-accent-visible, var(--color-primary, #5a7fff));
+            background-color: color-mix(in oklab, var(--explorer-accent-visible, var(--color-primary, #5a7fff)) 55%, transparent);
         }
 
         input.row-select:indeterminate::after,
@@ -257,7 +266,7 @@
             gap: 0.4rem;
             padding: 0.35rem 0.65rem;
             border-bottom: 1px solid color-mix(in oklab, var(--color-on-surface) 10%, transparent);
-            background-color: color-mix(in oklab, var(--color-primary, #5a7fff) 10%, transparent);
+            background-color: color-mix(in oklab, var(--explorer-accent-visible, var(--color-primary, #5a7fff)) 10%, transparent);
             color: var(--color-on-surface);
             font-size: 0.8125rem;
             pointer-events: auto;
@@ -287,8 +296,8 @@
             padding: 0.2rem 0.7rem;
             font: 600 0.75rem/1.1 inherit;
             border-radius: 999px;
-            border: 1px solid color-mix(in oklab, var(--color-primary, #5a7fff) 58%, transparent);
-            background-color: color-mix(in oklab, var(--color-primary, #5a7fff) 18%, transparent);
+            border: 1px solid color-mix(in oklab, var(--explorer-accent-visible, var(--color-primary, #5a7fff)) 58%, transparent);
+            background-color: color-mix(in oklab, var(--explorer-accent-visible, var(--color-primary, #5a7fff)) 18%, transparent);
             color: var(--color-on-surface);
             box-shadow: none;
             cursor: pointer;
@@ -299,7 +308,7 @@
         }
 
         .fm-selection-actions .btn[data-selection-action="create-zip"] {
-            background-color: var(--color-primary, #5a7fff);
+            background-color: var(--explorer-accent-visible, var(--color-primary, #5a7fff));
             color: var(--color-on-primary, #fff);
             border-color: transparent;
         }
@@ -478,7 +487,7 @@
             }
 
             &:focus-visible {
-                outline: 2px solid color-mix(in oklab, var(--color-primary, #5a7fff) 55%, transparent);
+                outline: 2px solid color-mix(in oklab, var(--explorer-accent-visible, var(--color-primary, #5a7fff)) 55%, transparent);
                 outline-offset: 1px;
             }
 

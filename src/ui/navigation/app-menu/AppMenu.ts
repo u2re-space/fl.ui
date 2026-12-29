@@ -15,6 +15,7 @@ import { preloadStyle } from "@fest-lib/style-lib";
 import "@fest-lib/icon";
 import {
     buildLauncherAppDragEnvelope,
+    ensureSpeedDialMeta,
     isClientPointOverSpeedDial,
     pinLauncherAppEntry,
     resolveSpeedDialCellFromClientPoint,
@@ -52,6 +53,7 @@ import {
 import { openUnifiedContextMenu } from "fl-ui/explorer/ContextMenu";
 import { restoreElementInteractive, startElementEnter, startElementExit } from "fl-ui/containers/motion";
 import {
+    applyTileColorsToElement,
     createTileUiIconElement,
     defaultIconScaleForDisplay,
     inferIconDisplay,
@@ -502,17 +504,7 @@ export function createEcosystemPwaAppsApi(): PwaAppsApi {
                 const rec = eco.ECOSYSTEM_SKUS[sku];
                 if (!rec) continue;
                 const launchUrl = String(eco.pwaAppUrlForSku(sku) || "").trim();
-                let iconUrl = "";
-                try {
-                    if (launchUrl) {
-                        iconUrl = new URL(
-                            "pwa/icons/icon.png",
-                            new URL(launchUrl, globalThis.location?.href || undefined)
-                        ).href;
-                    }
-                } catch {
-                    /* icon optional — fallback glyph */
-                }
+                const iconUrl = pwaIconUrlForLaunchUrl(launchUrl);
                 rows.push({
                     id: `eco:${sku}`,
                     name: ECOSYSTEM_APP_LABELS[sku] || sku,
@@ -603,6 +595,66 @@ function createDragGhost(iconPlate: HTMLElement, label: string): HTMLElement {
 
 const APP_MENU_DEFAULT_SHAPE = "circle";
 
+const PWA_MENU_APPEARANCE_KEYS = [
+    "shape",
+    "iconDisplay",
+    "iconScale",
+    "iconUrl",
+    "icon",
+    "figureColor",
+    "iconColor"
+] as const;
+
+/** Copy App Menu tile design into a newly pinned Speed Dial item's meta. */
+function applyAppMenuChromeToSpeedDialItem(itemId: string, chrome: AppMenuTileChrome): void {
+    const id = String(itemId || "").trim();
+    if (!id) return;
+    const patch: Record<string, unknown> = {};
+    for (const key of PWA_MENU_APPEARANCE_KEYS) {
+        const value = (chrome as Record<string, unknown>)[key];
+        if (value == null || value === "") continue;
+        patch[key] = value;
+    }
+    if (!Object.keys(patch).length) return;
+    ensureSpeedDialMeta(id, patch as never);
+}
+
+function appMenuChromeForLauncherApp(app: LauncherAppPinPayload): AppMenuTileChrome {
+    return getAppMenuTileChrome(appMenuChromeKeyForPackage(app.packageName));
+}
+
+function pinLauncherAppWithChrome(app: LauncherAppPinPayload, cell?: [number, number] | null) {
+    const pinned = pinLauncherAppEntry(app, cell ?? undefined);
+    if (pinned) applyAppMenuChromeToSpeedDialItem(pinned.id, appMenuChromeForLauncherApp(app));
+    return pinned;
+}
+
+function placeBookmarkWithChrome(
+    entry: BookmarkMenuEntry,
+    cell: [number, number] | undefined,
+    api: BookmarksMenuApi | null | undefined,
+    iconUrl: string
+) {
+    const item = placeBookmarkOnDesktop(entry, cell, api, iconUrl);
+    if (item) {
+        applyAppMenuChromeToSpeedDialItem(
+            item.id,
+            getAppMenuTileChrome(appMenuChromeKeyForBookmark(entry.id))
+        );
+    }
+    return item;
+}
+
+function pwaIconUrlForLaunchUrl(launchUrl: unknown): string {
+    const raw = String(launchUrl || "").trim();
+    if (!raw) return "";
+    try {
+        return new URL("pwa/icons/icon.png", new URL(raw, globalThis.location?.href || undefined)).href;
+    } catch {
+        return "";
+    }
+}
+
 function paintAppMenuIconPlate(
     iconPlate: HTMLElement,
     opts: {
@@ -615,6 +667,10 @@ function paintAppMenuIconPlate(
     const shape = normalizeTileShape(opts.chrome.shape, APP_MENU_DEFAULT_SHAPE);
     iconPlate.setAttribute("data-shape", shape);
     iconPlate.classList.add("ui-ws-item-icon", "shaped");
+    applyTileColorsToElement(iconPlate, {
+        figureColor: opts.chrome.figureColor,
+        iconColor: opts.chrome.iconColor
+    });
 
     const resourceRaw =
         String(opts.chrome.iconUrl || "").trim() || String(opts.resourceUrl || "").trim();
@@ -725,7 +781,23 @@ function bindLauncherAppTileDrag(
     iconPlate: HTMLElement,
     hooks: TileDragHooks
 ): void {
-    const envelope = (): string => buildLauncherAppDragEnvelope(app);
+    const envelope = (): string => {
+        try {
+            const parsed = JSON.parse(buildLauncherAppDragEnvelope(app)) as {
+                desc?: { meta?: Record<string, unknown> };
+            };
+            const chrome = appMenuChromeForLauncherApp(app);
+            if (parsed?.desc?.meta) {
+                for (const key of PWA_MENU_APPEARANCE_KEYS) {
+                    const value = (chrome as Record<string, unknown>)[key];
+                    if (value != null && value !== "") parsed.desc.meta[key] = value;
+                }
+            }
+            return JSON.stringify(parsed);
+        } catch {
+            return buildLauncherAppDragEnvelope(app);
+        }
+    };
     // Capacitor / coarse pointer: HTML5 DnD closes or fights touch scroll; use long-press ghost.
     const coarse =
         typeof window !== "undefined" &&
@@ -813,7 +885,7 @@ function bindLauncherAppTileDrag(
     const finishPointerDrag = (clientX: number, clientY: number): void => {
         if (!isClientPointOverSpeedDial(clientX, clientY)) return;
         const cell = resolveSpeedDialCellFromClientPoint(clientX, clientY);
-        const pinned = pinLauncherAppEntry(app, cell ?? undefined);
+        const pinned = pinLauncherAppWithChrome(app, cell ?? undefined);
         if (pinned) {
             showSuccess(`Pinned ${app.label} to desktop`);
             hooks.onPinned?.();
@@ -996,7 +1068,7 @@ function renderAppTile(
                     label: "Place on desktop",
                     icon: "desktop",
                     action: () => {
-                        const pinned = pinLauncherAppEntry(app);
+                        const pinned = pinLauncherAppWithChrome(app);
                         if (pinned) {
                             showSuccess(`Placed “${app.label}” on desktop`);
                             hooks.onPinned?.();
@@ -1225,7 +1297,12 @@ function bindBookmarkTileDrag(
             const paint =
                 String(iconUrl.current || "").trim() ||
                 resolveBookmarkDesktopIconUrl(entry, resolveBookmarksMenuApi());
-            const pinned = placeBookmarkOnDesktop(entry, cell, resolveBookmarksMenuApi(), paint);
+            const pinned = placeBookmarkWithChrome(
+                entry,
+                cell,
+                resolveBookmarksMenuApi(),
+                paint
+            );
             if (pinned) {
                 showSuccess(`Placed “${entry.title}” on desktop`);
                 hooks.onPinned?.();
@@ -1370,7 +1447,7 @@ function bindBookmarkTileContextMenu(
                         const paint =
                             String(iconUrl.current || "").trim() ||
                             resolveBookmarkDesktopIconUrl(entry, api);
-                        const item = placeBookmarkOnDesktop(entry, undefined, api, paint);
+                        const item = placeBookmarkWithChrome(entry, undefined, api, paint);
                         if (item) {
                             showSuccess(`Placed “${entry.title}” on desktop`);
                             hooks.onPinned?.();
@@ -1510,6 +1587,7 @@ function renderPwaAppTile(
     tile.title = `${app.name} — launch app`;
 
     const chromeKey = appMenuChromeKeyForPackage(`pwa:${app.id}`);
+    const resourceUrl = String(app.iconUrl || "").trim() || pwaIconUrlForLaunchUrl(app.launchUrl);
     const iconPlate = document.createElement("span");
     iconPlate.className = "env-shell-app-menu__tile-icon ui-ws-item-icon shaped";
 
@@ -1518,10 +1596,14 @@ function renderPwaAppTile(
     label.textContent = app.name;
 
     tile.append(iconPlate, label);
+    const readPwaChrome = (): AppMenuTileChrome => {
+        const stored = getAppMenuTileChrome(chromeKey);
+        return stored.iconScale ? stored : { ...stored, iconScale: "fit" };
+    };
     paintAppMenuIconPlate(iconPlate, {
-        chrome: getAppMenuTileChrome(chromeKey),
+        chrome: readPwaChrome(),
         fallbackGlyph: app.glyph || "app-window",
-        resourceUrl: app.iconUrl,
+        resourceUrl,
         launcher: true
     });
 
@@ -1541,18 +1623,22 @@ function renderPwaAppTile(
             showError(`Unable to open “${app.name}”`);
         }
     };
-    tile.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        void launch();
-    });
-    tile.addEventListener("contextmenu", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
+    let suppressClickUntil = 0;
+    let longPressTimer: ReturnType<typeof setTimeout> | undefined;
+    let longPressOpenedAt = 0;
+    let press: { id: number; x: number; y: number } | null = null;
+    const clearLongPress = (): void => {
+        if (longPressTimer) {
+            clearTimeout(longPressTimer);
+            longPressTimer = undefined;
+        }
+        press = null;
+    };
+    const openPwaContextMenu = (x: number, y: number): void => {
         const pinned = opts.allowPin ? isBookmarkPinnedToStart(app.id) : false;
         openUnifiedContextMenu({
-            x: ev.clientX,
-            y: ev.clientY,
+            x,
+            y,
             compact: true,
             items: [
                 {
@@ -1560,6 +1646,36 @@ function renderPwaAppTile(
                     label: "Open",
                     icon: "arrow-square-out",
                     action: () => void launch()
+                },
+                {
+                    id: "icon-design",
+                    label: "Icon design…",
+                    icon: "palette",
+                    action: () => {
+                        openAppMenuTileChromeEditor({
+                            title: app.name,
+                            key: chromeKey,
+                            packageName: "",
+                            pageUrl: String(app.launchUrl || "").trim(),
+                            defaults: {
+                                shape: APP_MENU_DEFAULT_SHAPE,
+                                iconDisplay: "colored",
+                                iconScale: "fit"
+                            },
+                            onSave: (chrome) => {
+                                const merged = { ...readPwaChrome(), ...chrome };
+                                if (!merged.iconScale) merged.iconScale = "fit";
+                                paintAppMenuIconPlate(iconPlate, {
+                                    chrome: merged,
+                                    fallbackGlyph: app.glyph || "app-window",
+                                    resourceUrl,
+                                    launcher: true
+                                });
+                                /* Repaint every visible copy (Pinned / Recent / All apps). */
+                                setTimeout(() => opts.hooks?.onAppsChanged?.(), 0);
+                            }
+                        });
+                    }
                 },
                 ...(opts.allowPin
                     ? [
@@ -1590,7 +1706,44 @@ function renderPwaAppTile(
                     : [])
             ]
         });
+    };
+    tile.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (performance.now() < suppressClickUntil) return;
+        void launch();
     });
+    tile.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (performance.now() - longPressOpenedAt < 600) return;
+        openPwaContextMenu(ev.clientX, ev.clientY);
+    });
+    /* WHY: touch Chrome/Android WebView does not synthesize contextmenu on long-press for buttons. */
+    tile.addEventListener("pointerdown", (ev) => {
+        if (ev.pointerType === "mouse" || (ev.button != null && ev.button !== 0)) return;
+        clearLongPress();
+        press = { id: ev.pointerId, x: ev.clientX, y: ev.clientY };
+        const { x, y } = press;
+        longPressTimer = setTimeout(() => {
+            longPressTimer = undefined;
+            const current = press;
+            if (!current) return;
+            press = null;
+            suppressClickUntil = performance.now() + 600;
+            longPressOpenedAt = performance.now();
+            openPwaContextMenu(x, y);
+        }, LONG_PRESS_MS);
+    }, { passive: true });
+    tile.addEventListener("pointermove", (ev) => {
+        if (!press || press.id !== ev.pointerId) return;
+        if (Math.hypot(ev.clientX - press.x, ev.clientY - press.y) > PRE_DRAG_MOVE_PX) {
+            clearLongPress();
+        }
+    }, { passive: true });
+    tile.addEventListener("pointerup", clearLongPress);
+    tile.addEventListener("pointercancel", clearLongPress);
+    tile.addEventListener("pointerleave", clearLongPress);
     return tile;
 }
 
@@ -1627,7 +1780,10 @@ function renderBookmarkTile(
             chrome.shape ||
             chrome.iconDisplay ||
             chrome.icon ||
-            chrome.iconUrl
+            chrome.iconUrl ||
+            chrome.iconScale ||
+            chrome.figureColor ||
+            chrome.iconColor
         ) {
             paintAppMenuIconPlate(iconPlate, {
                 chrome,

@@ -82,6 +82,10 @@ export interface SpeedDialItemMeta {
     iconDisplay?: string;
     /** Resource for masked / masked-inverse / colored (URL, data:, blob:). */
     iconUrl?: string;
+    /** Figure plate background color (#rrggbb or "auto"). */
+    figureColor?: string;
+    /** Masked / masked-inverse glyph color (#rrggbb or "auto"). */
+    iconColor?: string;
     /**
      * Per-tile launcher/pack bitmap zoom inside the plate.
      * `auto` / omit → Workspace default; else `compact` | `fit` | `fill` | `zoom` | `max` | `ultra` | `extreme`.
@@ -349,7 +353,7 @@ const fallbackClone = <T>(value: T): T => {
 
 const ICON_BLOB_LS = "cw::speed-dial::icon-blob::";
 const ICON_PTR = "sd-icon:";
-const APPEARANCE_META_KEYS = ["shape", "iconDisplay", "iconUrl", "iconScale", "iconCacheKey"] as const;
+const APPEARANCE_META_KEYS = ["shape", "iconDisplay", "iconUrl", "iconScale", "iconCacheKey", "figureColor", "iconColor"] as const;
 
 const isInlineIconUrl = (url: string): boolean => /^data:/i.test(url);
 const isEphemeralIconUrl = (url: string): boolean => /^blob:/i.test(url);

@@ -8,10 +8,12 @@
 import {
     ICON_DISPLAY_OPTIONS,
     TILE_SHAPE_OPTIONS,
+    applyTileColorsToElement,
     normalizeIconDisplay,
     normalizeTileShape,
     type IconDisplayMode
 } from "fl-ui/speed-dial/tile-icon";
+import { bindColorField, colorFieldMarkup, normalizeColorSetting } from "fl-ui/speed-dial/color-picker";
 import {
     ICON_BITMAP_SCALE_OPTIONS,
     normalizeItemIconBitmapScale
@@ -28,6 +30,10 @@ export type AppMenuTileChrome = {
     iconUrl?: string;
     /** Per-tile bitmap zoom inside the plate (`auto` | fit/fill/zoom/max). */
     iconScale?: string;
+    /** Plate background color (#rrggbb or auto). */
+    figureColor?: string;
+    /** Masked glyph color (#rrggbb or auto). */
+    iconColor?: string;
 };
 
 const STORAGE_KEY = "cwsp-app-menu-tile-chrome-v1";
@@ -87,6 +93,8 @@ export function setAppMenuTileChrome(key: string, patch: AppMenuTileChrome): App
     if (next.iconScale != null) {
         next.iconScale = normalizeItemIconBitmapScale(next.iconScale);
     }
+    if (next.figureColor != null) next.figureColor = normalizeColorSetting(next.figureColor);
+    if (next.iconColor != null) next.iconColor = normalizeColorSetting(next.iconColor);
     all[k] = next;
     writeAll(all);
     return next;
@@ -137,6 +145,8 @@ export function openAppMenuTileChromeEditor(opts: {
                         ).join("")}
                     </select>
                 </div>
+                ${colorFieldMarkup({ id: "am-chrome-figure-color", name: "figureColor", label: "Figure background" })}
+                ${colorFieldMarkup({ id: "am-chrome-icon-color", name: "iconColor", label: "Masked icon color" })}
                 <div class="modal-field">
                     <label for="am-chrome-display">Icon display</label>
                     <select id="am-chrome-display" name="iconDisplay">
@@ -200,6 +210,10 @@ export function openAppMenuTileChromeEditor(opts: {
     }
     const shapeSelect = modal.querySelector('select[name="shape"]') as HTMLSelectElement | null;
     const displaySelect = modal.querySelector('select[name="iconDisplay"]') as HTMLSelectElement | null;
+    const figureColorField = bindColorField(form || modal, "figureColor");
+    const iconColorField = bindColorField(form || modal, "iconColor");
+    figureColorField?.set(initial.figureColor);
+    iconColorField?.set(initial.iconColor);
     const iconScaleSelect = modal.querySelector('select[name="iconScale"]') as HTMLSelectElement | null;
     const iconInput = modal.querySelector('input[name="icon"]') as HTMLInputElement | null;
     const urlInput = modal.querySelector('input[name="iconUrl"]') as HTMLInputElement | null;
@@ -266,6 +280,8 @@ export function openAppMenuTileChromeEditor(opts: {
             shape: normalizeTileShape(shapeSelect?.value, "circle"),
             iconDisplay: normalizeIconDisplay(displaySelect?.value) || "colored",
             iconScale: normalizeItemIconBitmapScale(iconScaleSelect?.value),
+            figureColor: figureColorField?.get() || "auto",
+            iconColor: iconColorField?.get() || "auto",
             icon: String(iconInput?.value || "").trim(),
             iconUrl: rawUrl.startsWith("blob:") ? "" : rawUrl
         };

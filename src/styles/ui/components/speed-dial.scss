@@ -927,7 +927,7 @@
                 .ui-ws-item-icon:not([data-shape="shapeless"]) {
                     background: color-mix(
                         in oklab,
-                        var(--color-surface-container-high, #1f2937) 72%,
+                        var(--sd-figure-bg, var(--color-surface-container-high, #1f2937)) 72%,
                         var(--wallpaper-underlying-color, #121214) 28%
                     );
                     box-shadow: 0 10px 36px -10px var(--sd-cast-shadow-deep, color-mix(in oklab, #000 40%, transparent));
@@ -1048,9 +1048,9 @@
                  * through the plate. `backdrop-filter` dies on Capacitor WebView and also
                  * inside `.speed-dial-root` `perspective` / `preserve-3d`.
                  */
-                background: var(--color-surface, color-mix(in oklab,
+                background: var(--sd-figure-bg, var(--color-surface, color-mix(in oklab,
                     var(--color-surface-container, #1a1a1e) 78%,
-                    var(--wallpaper-underlying-color, #121214) 22%));/*;*/
+                    var(--wallpaper-underlying-color, #121214) 22%)));/*;*/
                 /* INVARIANT: glyph vs plate — not wallpaper ink (white-on-cream). JS luma may overwrite. */
                 --sd-figure-ink: var(--color-on-surface, light-dark(#1a1c1f, #e8eaed));
                 border: none;
@@ -1131,7 +1131,7 @@
                 &[data-shape="shapeless"] {
                     overflow: visible !important;
                     contain: none;
-                    background: transparent !important;
+                    background: var(--sd-figure-bg, transparent) !important;
                     box-shadow: none !important;
                     backdrop-filter: none !important;
                     -webkit-backdrop-filter: none !important;
@@ -1273,6 +1273,27 @@
                         --icon-padding: 0px;
                         --icon-size: 100%;
                         color: inherit;
+                    }
+                }
+
+                &[data-icon-display="masked"] ui-icon,
+                &[data-icon-display="masked-inverse"] ui-icon {
+                    --icon-color: var(--sd-icon-color, var(--sd-figure-ink, var(--color-on-surface, #e8eaed))) !important;
+                    color: var(--icon-color) !important;
+                }
+
+                &[data-shape="shapeless"][data-figure-color]:not([data-icon-display="glyph"]) {
+                    border-radius: 22% !important;
+                    padding: 0.3rem;
+                    overflow: hidden !important;
+                }
+
+                /* WHY: opaque colored bitmaps (PWA app icons) covered the custom figure plate. */
+                &[data-figure-color][data-icon-display="colored"] {
+                    :is(img[data-launcher-icon], img[data-bookmark-favicon], .ui-ws-item-icon-img, ui-icon[data-launcher-icon]) {
+                        inset: 10%;
+                        inline-size: 80%;
+                        block-size: 80%;
                     }
                 }
             }
@@ -1876,6 +1897,63 @@
         align-items: center;
         gap: 0.45rem;
         min-inline-size: 0;
+    }
+
+    .speed-dial-editor__form .sd-color-row {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) 2.4rem;
+        align-items: center;
+        gap: 0.45rem;
+        min-inline-size: 0;
+    }
+
+    .speed-dial-editor__form .sd-color-row > input[type="color"] {
+        inline-size: 2.6rem;
+        block-size: 2.4rem;
+        min-inline-size: 2.6rem;
+        padding: 0.12rem;
+        cursor: pointer;
+    }
+
+    .speed-dial-editor__form .sd-color-row > input[type="color"][data-auto] {
+        opacity: 0.55;
+    }
+
+    .speed-dial-editor__form .sd-color-auto {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        min-inline-size: 0;
+        font-size: 0.78rem;
+        color: var(--sd-editor-muted);
+        white-space: nowrap;
+    }
+
+    .speed-dial-editor__form .sd-color-auto input[type="checkbox"] {
+        inline-size: 1rem;
+        block-size: 1rem;
+        min-inline-size: 1rem;
+        padding: 0;
+        margin: 0;
+        accent-color: var(--sd-editor-accent);
+    }
+
+    .speed-dial-editor__form .sd-color-pick {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        inline-size: 2.4rem;
+        block-size: 2.4rem;
+        min-inline-size: 2.4rem;
+        padding: 0;
+    }
+
+    .speed-dial-editor__form .sd-color-pick ui-icon {
+        --icon-size: 1.25rem;
+        --icon-padding: 0;
+        inline-size: var(--icon-size);
+        block-size: var(--icon-size);
+        pointer-events: none;
     }
 
     .speed-dial-editor__form .sd-icon-resource-row > input {

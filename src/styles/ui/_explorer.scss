@@ -41,6 +41,11 @@
             --ui-icon-padding: 0px;
             --icon-color: light-dark(#1a1c1f, #e8eaed);
             --icon-color: var(--color-on-surface);
+            --explorer-accent-visible: color-mix(
+                in oklab,
+                var(--color-on-surface, #e8eaed) 68%,
+                var(--color-primary, #5a7fff)
+            );
         }
 
         .fm-root {
@@ -94,7 +99,7 @@
             }
 
             input:focus-visible {
-                box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-primary, #5a7fff) 45%, transparent);
+                box-shadow: 0 0 0 2px color-mix(in oklab, var(--explorer-accent-visible, var(--color-primary, #5a7fff)) 45%, transparent);
             }
 
             .btn {
@@ -134,7 +139,7 @@
             }
 
             .btn:focus-visible {
-                outline: 2px solid color-mix(in oklab, var(--color-primary, #5a7fff) 55%, transparent);
+                outline: 2px solid color-mix(in oklab, var(--explorer-accent-visible, var(--color-primary, #5a7fff)) 55%, transparent);
                 outline-offset: 1px;
             }
 

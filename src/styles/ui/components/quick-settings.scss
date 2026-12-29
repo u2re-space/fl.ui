@@ -43,6 +43,12 @@
         --qs-surface: var(--color-surface);
         --qs-on-surface: var(--color-on-surface);
         --qs-outline: color-mix(in oklab, var(--color-outline-variant) 80%, transparent);
+        /*
+         * WHY: on near-OLED wallpapers --color-primary can be near-black; using it
+         * directly for pressed icons/thumbs made them vanish on dark surfaces.
+         * Keep accent hue but mix toward on-surface for guaranteed contrast.
+         */
+        --qs-accent-visible: color-mix(in oklab, var(--color-on-surface, var(--qs-on-surface)) 68%, var(--color-primary, var(--qs-primary)));
 
         box-sizing: border-box;
         display: grid;
@@ -82,7 +88,7 @@
         min-inline-size: var(--icon-size);
         min-block-size: var(--icon-size);
         line-height: 0;
-        color: color-mix(in oklab, var(--color-on-surface, var(--qs-on-surface)) 55%, var(--color-primary, var(--qs-primary)));
+        color: var(--qs-accent-visible);
     }
 
 
@@ -110,16 +116,17 @@
         }
 
         &:focus-visible {
-            outline: 2px solid var(--color-primary, var(--qs-primary));
+            outline: 2px solid var(--qs-accent-visible);
             outline-offset: 2px;
         }
 
         &[aria-pressed="true"] {
-            background: color-mix(in oklab, var(--color-primary, var(--qs-primary)) 26%, transparent);
-            color: var(--color-primary, var(--qs-primary));
+            background: color-mix(in oklab, var(--qs-accent-visible) 22%, transparent);
+            color: var(--qs-accent-visible);
 
             .qs-tile-icon {
                 --icon-color: currentColor;
+                color: var(--qs-accent-visible);
             }
         }
     }
@@ -225,7 +232,7 @@
             margin-block-start: -6px;
             border-radius: 50%;
             border: none;
-            background: var(--color-primary, var(--qs-primary));
+            background: var(--qs-accent-visible);
             box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
         }
 
@@ -234,12 +241,12 @@
             block-size: 1rem;
             border-radius: 50%;
             border: none;
-            background: var(--color-primary, var(--qs-primary));
+            background: var(--qs-accent-visible);
             box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
         }
 
         &:focus-visible::-webkit-slider-thumb {
-            outline: 2px solid var(--color-primary, var(--qs-primary));
+            outline: 2px solid var(--qs-accent-visible);
             outline-offset: 2px;
         }
     }
@@ -278,7 +285,7 @@
         }
 
         &:focus-visible {
-            outline: 2px solid var(--color-primary, var(--qs-primary));
+            outline: 2px solid var(--qs-accent-visible);
             outline-offset: 2px;
         }
     }

@@ -137,6 +137,7 @@ import {
     resolveIconResourceUrl
 } from "./action-registry";
 import {
+    applyTileColorsToElement,
     createTileUiIconElement,
     defaultIconScaleForDisplay,
     inferIconDisplay,
@@ -146,6 +147,7 @@ import {
     syncShapelessIconShadow,
     type IconDisplayMode
 } from "./tile-icon";
+import { normalizeColorSetting } from "./color-picker";
 import { isLauncherSku } from "../navigation/app-menu/AppMenu";
 // WHY (final review #1/#5): use the `fl-ui/explorer/path-router` alias so this
 // file resolves the canonical PathRouter module from any hardlinked copy
@@ -973,6 +975,11 @@ const stampTileHostAttrs = (el: HTMLElement, item: SpeedDialItem, model?: TileIc
     }
     el.setAttribute("data-shape", next.shape);
     el.setAttribute("data-icon-display", next.display);
+    const meta = getSpeedDialMeta(item.id);
+    applyTileColorsToElement(el, {
+        figureColor: meta?.figureColor,
+        iconColor: meta?.iconColor
+    });
     applyItemIconScaleToElement(el, defaultIconScaleForDisplay(next.display, next.iconScale));
     return next;
 };
@@ -1075,6 +1082,8 @@ const bindSpeedDialTileIconChrome = (el: HTMLElement, item: SpeedDialItem): void
     affected(meta, "iconUrl", sync);
     affected(meta, "shape", sync);
     affected(meta, "iconScale", sync);
+    affected(meta, "figureColor", sync);
+    affected(meta, "iconColor", sync);
     /* Workspace grid.iconScale change — re-fetch hi-res bitmaps for auto tiles. */
     el.addEventListener("cwsp:icon-bitmap-refresh", sync);
     const iconRef = (item as { icon?: unknown }).icon;
@@ -2648,6 +2657,8 @@ const openItemEditor = (item?: SpeedDialItem, opts?: {
         ),
         // Never prefill ephemeral blob: cache URLs into the editor (they die on reload).
         iconUrl: durableIconUrl(resolveSpeedDialIconUrl(workingItem.id, workingMeta?.iconUrl)),
+        figureColor: normalizeColorSetting(workingMeta?.figureColor),
+        iconColor: normalizeColorSetting(workingMeta?.iconColor),
         iconScale: String(workingMeta?.iconScale || "auto"),
         openLinkTarget: resolveItemOpenLinkTarget(workingMeta),
         packageName: String(workingMeta?.packageName || workingMeta?.iconCacheKey || ""),
@@ -2680,6 +2691,8 @@ const openItemEditor = (item?: SpeedDialItem, opts?: {
             shape: draft.shape,
             iconDisplay: draft.iconDisplay as IconDisplayMode,
             iconUrl: draft.iconUrl,
+            figureColor: draft.figureColor,
+            iconColor: draft.iconColor,
             iconScale: draft.iconScale,
             openLinkTarget: draft.openLinkTarget || defaultOpenLinkTargetForHref(draft.href),
             packageName: draft.packageName,
@@ -2732,6 +2745,8 @@ const openItemEditor = (item?: SpeedDialItem, opts?: {
             workingMeta.description = next.description;
             workingMeta.shape = next.shape;
             workingMeta.iconDisplay = normalizeIconDisplay(next.iconDisplay) || "glyph";
+            workingMeta.figureColor = normalizeColorSetting(next.figureColor);
+            workingMeta.iconColor = normalizeColorSetting(next.iconColor);
             {
                 const scale = String(next.iconScale || "auto").trim().toLowerCase();
                 workingMeta.iconScale =

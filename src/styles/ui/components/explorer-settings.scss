@@ -40,7 +40,8 @@
     --es-outline: var(--color-outline-variant, light-dark(#c5cdd8, #3d4755));
     --es-surface-1: var(--color-surface, light-dark(#ffffff, #1c232d));
     --es-surface-2: var(--color-surface-container-low, light-dark(#f4f6f8, #171c24));
-    --es-primary: var(--color-primary, #5a9ec8);
+    /* WHY: raw --color-primary is near-black on OLED wallpapers; mix with fg for visible accents. */
+    --es-primary: color-mix(in oklab, var(--es-fg, #e6e1e5) 68%, var(--color-primary, #5a9ec8));
     --es-on-primary: var(--color-on-primary, #fff);
 
     box-sizing: border-box;

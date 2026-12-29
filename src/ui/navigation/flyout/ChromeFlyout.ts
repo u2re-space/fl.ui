@@ -24,13 +24,35 @@ export type ChromeFlyoutController = {
     contains: (node: EventTarget | null) => boolean;
 };
 
-const openControllers = new Map<ChromeFlyoutKind, ChromeFlyoutController>();
 type FlyoutSession = {
     disposeDismiss: () => void;
     unregisterBack: () => void;
 };
-const sessions = new Map<ChromeFlyoutKind, FlyoutSession>();
-let overlayShellHost: HTMLElement | null = null;
+/*
+ * WHY: Vite preserveSymlinks can load this module via both `fl-ui/...` and
+ * relative shell paths as two graphs. Separate maps made close() no-op when
+ * the opener and the flyout element used different copies (e.g. PiP button).
+ */
+const FLYOUT_STATE_BOOT = "__CWSP_CHROME_FLYOUT_STATE_V1__";
+type ChromeFlyoutSharedState = {
+    openControllers: Map<ChromeFlyoutKind, ChromeFlyoutController>;
+    sessions: Map<ChromeFlyoutKind, FlyoutSession>;
+    overlayShellHost: HTMLElement | null;
+};
+const chromeFlyoutState = (): ChromeFlyoutSharedState => {
+    const g = globalThis as Record<string, ChromeFlyoutSharedState | undefined>;
+    if (!g[FLYOUT_STATE_BOOT]) {
+        g[FLYOUT_STATE_BOOT] = {
+            openControllers: new Map(),
+            sessions: new Map(),
+            overlayShellHost: null
+        };
+    }
+    return g[FLYOUT_STATE_BOOT]!;
+};
+const sharedFlyoutState = chromeFlyoutState();
+const openControllers = sharedFlyoutState.openControllers;
+const sessions = sharedFlyoutState.sessions;
 const flyoutAnchorSelectors = [
     "[data-chrome-flyout-anchor]",
     ".env-shell-taskbar__clock",
@@ -60,14 +82,14 @@ export const isDesktopChrome = (): boolean => {
 
 /** Optional: shell can register the env-shell host used for overlay mounting. */
 export const setChromeFlyoutShellHost = (host: HTMLElement | null): void => {
-    overlayShellHost = host;
+    chromeFlyoutState().overlayShellHost = host;
 };
 
 export const ensureOverlayRoot = (host?: HTMLElement | null): HTMLElement => {
     const ATTR = "data-env-shell-overlays";
     const tryHost =
         host ||
-        overlayShellHost ||
+        chromeFlyoutState().overlayShellHost ||
         document.querySelector<HTMLElement>(".env-shell-root") ||
         document.querySelector<HTMLElement>("#app") ||
         document.body;
