@@ -31,8 +31,41 @@ export function resolveColorCss(raw: unknown): string {
     return value === COLOR_AUTO ? "" : value;
 }
 
-/** Feature-detect the EyeDropper API (Chrome desktop/Android 17+ WebView). */
+type CwsBridgePluginLike = {
+    invoke?: (options: { channel: string; payload?: Record<string, unknown> }) => Promise<unknown>;
+};
+
+type CwsBridgeGlobal = typeof globalThis & {
+    __CWS_BRIDGE_PLUGIN__?: CwsBridgePluginLike;
+    Capacitor?: {
+        isNativePlatform?: () => boolean;
+        Plugins?: { CwsBridge?: CwsBridgePluginLike };
+    };
+};
+
+const getCapacitorBridgePlugin = (): CwsBridgePluginLike | null => {
+    try {
+        const g = globalThis as CwsBridgeGlobal;
+        if (!g.Capacitor?.isNativePlatform?.()) return null;
+        const plugin = g.__CWS_BRIDGE_PLUGIN__ || g.Capacitor?.Plugins?.CwsBridge;
+        return typeof plugin?.invoke === "function" ? plugin : null;
+    } catch {
+        return null;
+    }
+};
+
+/**
+ * WHY: Android WebView's native EyeDropper launches com.android.eyedropper with
+ * Activity.startActivityForResult, but Capacitor's BridgeActivity never forwards
+ * that result to WebView.onActivityResult. The promise never settles and the
+ * WebView EyeDropper instance stays "already open" forever. Capacitor uses our
+ * CwsBridge activity-result channel instead; browser/PWA keeps native API.
+ */
+const supportsNativeBridgeEyeDropper = (): boolean => Boolean(getCapacitorBridgePlugin());
+
+/** Feature-detect the EyeDropper API (native CwsBridge on Capacitor, browser API elsewhere). */
 export function supportsEyeDropper(): boolean {
+    if (supportsNativeBridgeEyeDropper()) return true;
     try {
         return typeof (globalThis as { EyeDropper?: unknown }).EyeDropper === "function";
     } catch {
@@ -40,7 +73,63 @@ export function supportsEyeDropper(): boolean {
     }
 }
 
+const waitForNativePickPaint = (): Promise<void> =>
+    new Promise((resolve) => {
+        let settled = false;
+        const finish = (): void => {
+            if (settled) return;
+            settled = true;
+            resolve();
+        };
+        try {
+            if (typeof requestAnimationFrame === "function") {
+                requestAnimationFrame(() => {
+                    try {
+                        if (typeof requestAnimationFrame === "function") {
+                            requestAnimationFrame(finish);
+                            return;
+                        }
+                    } catch {
+                        /* fall through */
+                    }
+                    finish();
+                });
+            }
+        } catch {
+            /* ignore */
+        }
+        /* WHY: rAF can stall in WebView; never block starting the native picker. */
+        setTimeout(finish, 80);
+    });
+
+const pickColorWithNativeBridge = async (): Promise<string | null> => {
+    const plugin = getCapacitorBridgePlugin();
+    if (!plugin?.invoke) return null;
+    try {
+        const raw = await plugin.invoke({ channel: "eyedropper:pick", payload: {} });
+        const result = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+        const wrapped =
+            result.value && typeof result.value === "object"
+                ? (result.value as Record<string, unknown>)
+                : result;
+        const echo =
+            wrapped.echo && typeof wrapped.echo === "object"
+                ? (wrapped.echo as Record<string, unknown>)
+                : wrapped;
+        const value = echo.color ?? echo.sRGBHex ?? wrapped.color ?? result.color ?? "";
+        const hex = normalizeColorSetting(value);
+        return hex === COLOR_AUTO ? null : hex;
+    } catch {
+        return null;
+    }
+};
+
 export async function pickColorWithEyeDropper(): Promise<string | null> {
+    if (supportsNativeBridgeEyeDropper()) {
+        /* Hide surface synchronously, then let WebView paint it before native launch. */
+        await waitForNativePickPaint();
+        return pickColorWithNativeBridge();
+    }
     const Ctor = (globalThis as { EyeDropper?: new () => { open: () => Promise<{ sRGBHex?: string }> } })
         .EyeDropper;
     if (typeof Ctor !== "function") return null;
@@ -58,13 +147,70 @@ export type ColorFieldController = {
     set: (value: unknown) => void;
 };
 
+const hideDisplayTemporarily = (el: HTMLElement): (() => void) => {
+    const prevDisplay = el.style.getPropertyValue("display");
+    const prevPriority = el.style.getPropertyPriority("display");
+    el.style.setProperty("display", "none", "important");
+    void el.offsetHeight;
+    return () => {
+        if (!el.isConnected) return;
+        if (prevDisplay) el.style.setProperty("display", prevDisplay, prevPriority);
+        else el.style.removeProperty("display");
+    };
+};
+
 /**
- * Temporarily remove the editor dialog + backdrop while EyeDropper samples the
- * screen. Returns a restore callback that reopens with the shared enter motion.
+ * Hide an arbitrary surface (e.g. Settings view/window) while EyeDropper samples
+ * the screen, then restore it. Browser EyeDropper.open() MUST be invoked
+ * synchronously in the click task because it consumes transient user activation.
+ */
+export function pickColorWithHiddenSurface(
+    surface: HTMLElement | null
+): Promise<string | null> {
+    const restore = surface ? hideDisplayTemporarily(surface) : () => {};
+    let pending: Promise<string | null>;
+    try {
+        // Invoke first, before any await/microtask.
+        pending = pickColorWithEyeDropper();
+    } catch {
+        pending = Promise.resolve(null);
+    }
+    /*
+     * WHY: restore/return synchronously when the picker promise settles — rAF
+     * waits hang in Capacitor WebView after native picker return, leaving the
+     * surface hidden and the chosen color unapplied.
+     */
+    return pending.then(
+        (hex) => {
+            restore();
+            return hex;
+        },
+        () => {
+            restore();
+            return null;
+        }
+    );
+}
+
+/**
+ * Temporarily hide the editor dialog + backdrop while EyeDropper samples the
+ * screen. Author `.speed-dial-editor { display: grid }` overrides the UA
+ * `dialog:not([open]) { display: none }`, so `close()` alone left the form
+ * visible (especially in Capacitor WebView). Hide explicitly and restore.
  */
 function suspendModalForEyeDropper(
     trigger: HTMLElement
 ): (() => Promise<void>) | null {
+    const hideModal = (el: HTMLElement): (() => void) => {
+        const wasHidden = el.hidden;
+        el.hidden = true;
+        const restoreDisplay = hideDisplayTemporarily(el);
+        return () => {
+            if (!el.isConnected) return;
+            el.hidden = wasHidden;
+            restoreDisplay();
+        };
+    };
     const dialog = trigger.closest<HTMLDialogElement>("dialog");
     if (dialog?.open) {
         const restoreFocus = trigger;
@@ -73,20 +219,18 @@ function suspendModalForEyeDropper(
         } catch {
             /* non-modal fallback */
         }
-        return async () => {
-            // Let the EyeDropper overlay finish closing before the dialog's enter motion.
-            await new Promise<void>((resolve) => {
-                if (typeof requestAnimationFrame === "function") {
-                    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-                } else {
-                    setTimeout(resolve, 32);
-                }
-            });
+        const restoreVisibility = hideModal(dialog);
+        return () => {
+            /* Restore synchronously: Capacitor WebView can stall rAF after native picker return. */
+            restoreVisibility();
             if (!dialog.isConnected) return;
             try {
-                dialog.showModal();
+                if (!dialog.open) dialog.showModal();
             } catch {
                 dialog.setAttribute("open", "");
+                dialog.style.setProperty("position", "fixed", "important");
+                dialog.style.setProperty("inset", "0", "important");
+                dialog.style.setProperty("z-index", "2147483646", "important");
             }
             startDialogEnter(dialog);
             try {
@@ -100,18 +244,9 @@ function suspendModalForEyeDropper(
         ".speed-dial-editor, [role='dialog'], .modal, .modal-form"
     );
     if (!modal) return null;
-    const wasHidden = modal.hidden;
-    modal.hidden = true;
-    return async () => {
-        await new Promise<void>((resolve) => {
-            if (typeof requestAnimationFrame === "function") {
-                requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-            } else {
-                setTimeout(resolve, 32);
-            }
-        });
-        if (!modal.isConnected) return;
-        modal.hidden = wasHidden;
+    const restoreVisibility = hideModal(modal);
+    return () => {
+        restoreVisibility();
         try {
             trigger.focus({ preventScroll: true });
         } catch {
@@ -162,7 +297,13 @@ export function bindColorField(root: ParentNode, name: string): ColorFieldContro
             dropper.addEventListener("click", (event) => {
                 event.preventDefault();
                 const restoreModal = suspendModalForEyeDropper(dropper);
-                void pickColorWithEyeDropper()
+                /*
+                 * INVARIANT: call pick synchronously in the click task. Browser
+                 * EyeDropper.open() consumes transient activation; Capacitor uses
+                 * the native CwsBridge channel and hides the surface first.
+                 */
+                const pick = pickColorWithEyeDropper();
+                void pick
                     .then((hex) => {
                         if (!hex) return;
                         color.value = hex;
