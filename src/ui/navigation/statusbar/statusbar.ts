@@ -121,19 +121,32 @@ export function attachStatusBarContrast(target: HTMLElement): () => void {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
-    const lumaOf = (data: Uint8ClampedArray, step = 48): number | null => {
+    const lumaOf = (data: Uint8ClampedArray | Float32Array | Float16Array, step = 48): number | null => {
         let sum = 0;
         let n = 0;
         let maxChan = 0;
-        for (let i = 0; i < data.length; i += 4 * step) {
-            const a = data[i + 3] ?? 255;
-            if (a < 16) continue;
-            const r = data[i]! / 255;
-            const g = data[i + 1]! / 255;
-            const b = data[i + 2]! / 255;
-            maxChan = Math.max(maxChan, r, g, b);
-            sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            n++;
+        if (data instanceof Float32Array || data instanceof Float16Array) {
+            for (let i = 0; i < data.length; i += 4 * step) {
+                const a = data[i + 3] ?? 1;
+                if (a < 16) continue;
+                const r = data[i]!;
+                const g = data[i + 1]!;
+                const b = data[i + 2]!;
+                maxChan = Math.max(maxChan, r, g, b);
+                sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                n++;
+            }
+        } else {
+            for (let i = 0; i < data.length; i += 4 * step) {
+                const a = data[i + 3] ?? 255;
+                if (a < 16) continue;
+                const r = data[i]! / 255;
+                const g = data[i + 1]! / 255;
+                const b = data[i + 2]! / 255;
+                maxChan = Math.max(maxChan, r, g, b);
+                sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                n++;
+            }
         }
         if (n < 8) return null;
         /* WHY: cleared / undrawn canvas is ~0 — must not stamp white ink after a good probe. */
@@ -221,13 +234,24 @@ export function attachStatusBarContrast(target: HTMLElement): () => void {
                 target.querySelector(".env-shell-wallpaper canvas") ||
                 document.querySelector(".env-shell-wallpaper canvas");
             if (canvas instanceof HTMLCanvasElement && canvas.width > 0 && canvas.height > 0) {
-                const ctx = canvas.getContext("2d", { willReadFrequently: true });
+                const ctx = canvas.getContext("2d", 
+                    {
+                        willReadFrequently: true,
+                        alpha: true,
+                        colorSpace: "srgb",
+                        colorType: "float16",
+                        toneMapping: { mode: "extended" }
+                    });
                 if (ctx) {
                     const sw = canvas.width;
                     const midY = Math.max(0, Math.round(canvas.height * 0.28));
                     const midH = Math.max(1, Math.round(canvas.height * 0.36));
                     const midLuma = lumaOf(
-                        ctx.getImageData(0, midY, sw, Math.min(midH, canvas.height - midY)).data
+                        ctx.getImageData(0, midY, sw, Math.min(midH, canvas.height - midY), {
+                            pixelFormat: "rgba-float16",
+                            colorType: "float16",
+                            colorSpace: "srgb"
+                        }).data
                     );
                     if (midLuma != null) {
                         applyLauncherFg(midLuma);

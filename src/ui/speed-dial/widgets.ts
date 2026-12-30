@@ -568,7 +568,11 @@ const paintAndroidPreviewCanvas = (
     const h = Math.max(1, Math.min(1024, Math.round(cssH * dpr)));
     if (canvas.width !== w) canvas.width = w;
     if (canvas.height !== h) canvas.height = h;
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", {
+        colorSpace: "srgb",
+        colorType: "float16",
+        toneMapping: { mode: "extended" }
+    });
     if (!ctx) return;
     ctx.clearRect(0, 0, w, h);
     if (!source) return;

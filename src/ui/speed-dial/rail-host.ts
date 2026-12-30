@@ -79,7 +79,13 @@ const parseCssColor = (color: string): Rgba | null => {
             const canvas = document.createElement("canvas");
             canvas.width = 1;
             canvas.height = 1;
-            colorCanvas = canvas.getContext("2d", { willReadFrequently: true });
+            colorCanvas = canvas.getContext("2d", { 
+                willReadFrequently: true, 
+                alpha: true,
+                colorSpace: "srgb",
+                colorType: "float16",
+                toneMapping: { mode: "extended" }
+            });
         }
         const ctx = colorCanvas;
         if (!ctx) return null;
@@ -87,9 +93,13 @@ const parseCssColor = (color: string): Rgba | null => {
         ctx.fillStyle = "rgba(0,0,0,0)";
         ctx.fillStyle = color;
         ctx.fillRect(0, 0, 1, 1);
-        const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+        const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1, {
+            pixelFormat: "rgba-float16",
+            colorType: "float16",
+            colorSpace: "srgb"
+        }).data;
         if (a <= 0) return null;
-        return { r, g, b, a: a / 255 };
+        return { r, g, b, a };
     } catch {
         return null;
     }
@@ -107,7 +117,7 @@ const compositeOver = (fg: Rgba, bg: Rgba | null): Rgba => {
 };
 
 const channel = (v: number): number => {
-    const s = v / 255;
+    const s = v;
     return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
 };
 

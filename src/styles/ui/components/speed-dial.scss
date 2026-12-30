@@ -739,6 +739,7 @@
     }
 
     .sd-widget__search {
+        --sd-search-backdrop-blur: 1rem;
         inline-size: 100%;
         min-block-size: clamp(2rem, 28cqb, 3.1rem);
         border: 1px solid color-mix(in oklab, var(--sd-you-ink, var(--wallpaper-contrast-color)) 32%, transparent);
@@ -757,8 +758,15 @@
         user-select: text;
         -webkit-user-select: text;
         cursor: text;
-        /* currently not working with canvas-based... */
-        /*backdrop-filter: blur(1rem) !important;*/
+        /* Plain DOM / drag clone: native backdrop-filter works against wallpaper canvas. */
+        backdrop-filter: blur(var(--sd-search-backdrop-blur));
+        -webkit-backdrop-filter: blur(var(--sd-search-backdrop-blur));
+    }
+
+    /* HTML-in-Canvas paints the clipped blurred wallpaper underlay itself. */
+    canvas.u2-canvas-layer[data-dom-canvas-mode="canvas"] .sd-widget__search {
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
     }
 
     .sd-widget__search::placeholder {

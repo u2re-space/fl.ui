@@ -403,7 +403,12 @@ export const bindPointerInteraction = (
             try {
                 target.width = source.width;
                 target.height = source.height;
-                target.getContext("2d")?.drawImage(source, 0, 0);
+                target.getContext("2d", {
+                    alpha: true,
+                    colorSpace: "srgb",
+                    colorType: "float16",
+                    toneMapping: { mode: "extended" }
+                })?.drawImage(source, 0, 0);
             } catch {
                 /* canvas unavailable */
             }
