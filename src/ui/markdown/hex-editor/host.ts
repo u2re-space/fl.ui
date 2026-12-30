@@ -60,6 +60,18 @@ type HexDrag = {
     timer: ReturnType<typeof setTimeout> | null;
 };
 
+type HexHistoryEntry = {
+    chunk: HexChunk;
+    beforeDigits: string;
+    afterDigits: string;
+    beforeAnchor: number;
+    beforeFocus: number;
+    afterAnchor: number;
+    afterFocus: number;
+};
+
+const HEX_HISTORY_LIMIT = 100;
+
 const HEX_COLUMNS_LS_KEY = "cwsp:hex-columns";
 const HEX_ENCODING_LS_KEY = "cwsp:hex-encoding";
 
@@ -123,6 +135,11 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     #latin1X: HTMLDivElement | null = null;
     #latin1Y: HTMLDivElement | null = null;
     #toggle: HTMLButtonElement | null = null;
+    #undoBtn: HTMLButtonElement | null = null;
+    #redoBtn: HTMLButtonElement | null = null;
+    #undoStack: HexHistoryEntry[] = [];
+    #redoStack: HexHistoryEntry[] = [];
+    #keypadToggleBtn: HTMLButtonElement | null = null;
     #keypadEl: HTMLDivElement | null = null;
     #keypadHelpEl: HTMLDivElement | null = null;
     #selectKeyBtn: HTMLButtonElement | null = null;
@@ -136,8 +153,14 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     #selChunk: HexChunk | null = null;
     #anchorDigit = 0;
     #focusDigit = 0;
+    #hlChunk: HexChunk | null = null;
     #highlightedChunk: HexChunk | null = null;
+    #hlSelA = 0;
+    #hlSelB = 0;
+    #hlCur = -1;
+    #hlGhost: HTMLSpanElement | null = null;
     #latin1HighlightChunk: HexChunk | null = null;
+    #latin1HighlightKey = "";
     #drag: HexDrag | null = null;
     #syncingScroll = false;
     #srcBytes = new Uint8Array(0);
@@ -224,6 +247,61 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         void this.#paintHex(next);
     }
 
+    get canUndo(): boolean {
+        return this.#undoStack.length > 0;
+    }
+
+    get canRedo(): boolean {
+        return this.#redoStack.length > 0;
+    }
+
+    undo(): boolean {
+        return this.#applyHistory("undo");
+    }
+
+    redo(): boolean {
+        return this.#applyHistory("redo");
+    }
+
+    #clearHistory(): void {
+        this.#undoStack = [];
+        this.#redoStack = [];
+        this.#syncHistoryButtons();
+    }
+
+    #syncHistoryButtons(): void {
+        if (this.#undoBtn) this.#undoBtn.disabled = this.#undoStack.length === 0;
+        if (this.#redoBtn) this.#redoBtn.disabled = this.#redoStack.length === 0;
+    }
+
+    #applyHistory(direction: "undo" | "redo"): boolean {
+        const source = direction === "undo" ? this.#undoStack : this.#redoStack;
+        const entry = source.pop();
+        if (!entry) return false;
+        if (!this.#chunks.includes(entry.chunk)) {
+            this.#clearHistory();
+            return false;
+        }
+        const target = direction === "undo" ? this.#redoStack : this.#undoStack;
+        const digits = direction === "undo" ? entry.beforeDigits : entry.afterDigits;
+        const anchor = direction === "undo" ? entry.beforeAnchor : entry.afterAnchor;
+        const focus = direction === "undo" ? entry.beforeFocus : entry.afterFocus;
+        this.#applyChunkDigits(entry.chunk, digits);
+        const len = entry.chunk.digits.length;
+        this.#selChunk = entry.chunk;
+        this.#anchorDigit = Math.max(0, Math.min(anchor, len));
+        this.#focusDigit = Math.max(0, Math.min(focus, len));
+        if (this.#selectMode) this.#setSelectMode(false);
+        target.push(entry);
+        this.#syncHistoryButtons();
+        this.#syncHighlights();
+        this.#ensureFocusVisible(entry.chunk, this.#focusDigit);
+        this.#scheduleScrollSyncUpdate();
+        this.#syncPanelsFromHex();
+        this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        return true;
+    }
+
     commitBytes(): Uint8Array {
         if (!this.#dirty) return this.#srcBytes;
         const out = this.#bytesFromChunksAndTail();
@@ -239,6 +317,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     clearDraft(): void {
         this.#paintGen += 1;
         this.#cancelDrag();
+        this.#clearHistory();
         this.#srcBytes = new Uint8Array(0);
         this.#paintedOriginEnd = 0;
         this.#dirty = false;
@@ -442,33 +521,29 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.#syncHighlights();
     };
 
-    #makeCell(byteIndex: number, digits: string): HTMLSpanElement {
-        const cell = document.createElement("span");
-        cell.className = "cw-hex-editor__byte";
-        cell.dataset.byteIndex = String(byteIndex);
-        cell.textContent = digits.slice(byteIndex * 2, byteIndex * 2 + 2);
-        return cell;
+    #buildChunkCells(grid: HTMLDivElement, digits: string): HTMLSpanElement[] {
+        const parts = new Array<string>(digits.length / 2);
+        for (let i = 0, bi = 0; i < digits.length; i += 2, bi++) {
+            parts[bi] = `<span class="cw-hex-editor__byte" data-byte-index="${bi}">${digits.slice(i, i + 2)}</span>`;
+        }
+        grid.innerHTML = parts.join("");
+        return Array.from(grid.children) as HTMLSpanElement[];
     }
 
     #createChunk(digitsRaw: string, startByte: number): HexChunk {
         const digits = compactHexDigits(digitsRaw).toUpperCase();
         const grid = document.createElement("div");
         grid.className = "cw-hex-editor__grid";
-        const cells: HTMLSpanElement[] = [];
-        const frag = document.createDocumentFragment();
-        for (let i = 0; i < digits.length; i += 2) {
-            const cell = this.#makeCell(i >> 1, digits);
-            frag.append(cell);
-            cells.push(cell);
-        }
-        grid.append(frag);
+        const cells = this.#buildChunkCells(grid, digits);
         const byteCount = digits.length / 2;
-        grid.style.setProperty("--hex-rows", String(Math.ceil(byteCount / Math.max(1, this.#columns))));
+        const rows = String(Math.ceil(byteCount / Math.max(1, this.#columns)));
+        grid.style.setProperty("--hex-rows", rows);
         const addressEl = document.createElement("span");
         addressEl.className = "cw-hex-editor__address-chunk";
         this.#renderAddressChunk(addressEl, startByte, byteCount);
         const wrap = document.createElement("div");
         wrap.className = "cw-hex-editor__chunk";
+        wrap.style.setProperty("--hex-rows", rows);
         wrap.append(addressEl, grid);
         const chunk: HexChunk = {
             el: grid,
@@ -494,6 +569,13 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         return chunk;
     }
 
+    #updateChunkRows(chunk: HexChunk): void {
+        const rows = String(Math.ceil(chunk.byteCount / Math.max(1, this.#columns)));
+        chunk.el.style.setProperty("--hex-rows", rows);
+        chunk.wrap.style.setProperty("--hex-rows", rows);
+        if (chunk.latin1El) chunk.latin1El.style.setProperty("--hex-rows", rows);
+    }
+
     #ensureLatin1Chunk(chunk: HexChunk): void {
         if (!this.#latin1) return;
         if (!chunk.latin1El) {
@@ -502,6 +584,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             (this.#latin1Y ?? this.#latin1).append(span);
             chunk.latin1El = span;
         }
+        this.#updateChunkRows(chunk);
         this.#renderLatin1Chunk(chunk);
     }
 
@@ -548,10 +631,12 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             for (const chunk of this.#chunks) chunk.latin1El = null;
             (this.#latin1Y ?? this.#latin1)?.replaceChildren();
             this.#latin1HighlightChunk = null;
+            this.#latin1HighlightKey = "";
             return;
         }
         (this.#latin1Y ?? this.#latin1).replaceChildren();
         this.#latin1HighlightChunk = null;
+        this.#latin1HighlightKey = "";
         for (const chunk of this.#chunks) {
             chunk.latin1El = null;
             this.#ensureLatin1Chunk(chunk);
@@ -566,10 +651,17 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             this.#selChunk && this.#chunks.includes(this.#selChunk) && this.#anchorDigit !== this.#focusDigit
                 ? this.#selChunk
                 : null;
+        let key = "";
+        if (active) {
+            const { a, b } = this.#selectionDigits(active);
+            key = `${a}:${b}`;
+        }
         const prev = this.#latin1HighlightChunk;
-        if (prev && prev !== active) this.#paintLatin1Text(prev);
+        const prevKey = this.#latin1HighlightKey;
+        if (prev && (prev !== active || key !== prevKey)) this.#paintLatin1Text(prev);
+        if (active && (active !== prev || key !== prevKey)) this.#paintLatin1Text(active);
         this.#latin1HighlightChunk = active;
-        if (active) this.#paintLatin1Text(active);
+        this.#latin1HighlightKey = key;
     }
 
     #setLatin1Open(open: boolean): void {
@@ -596,50 +688,132 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.encoding = target.value;
     };
 
-    #clearChunkHighlight(chunk: HexChunk): void {
-        for (const cell of chunk.cells) {
-            if (cell.dataset.sel) delete cell.dataset.sel;
-            if (cell.dataset.cur) delete cell.dataset.cur;
+    #setCellSelection(chunk: HexChunk, byteIndex: number, a: number, b: number): void {
+        const cell = chunk.cells[byteIndex];
+        if (!cell) return;
+        const hiSel = byteIndex * 2 >= a && byteIndex * 2 < b;
+        const loSel = byteIndex * 2 + 1 >= a && byteIndex * 2 + 1 < b;
+        if (hiSel && loSel) cell.dataset.sel = "b";
+        else if (hiSel) cell.dataset.sel = "h";
+        else if (loSel) cell.dataset.sel = "l";
+        else if (cell.dataset.sel) delete cell.dataset.sel;
+    }
+
+    #clearCellSelection(chunk: HexChunk, byteIndex: number): void {
+        const cell = chunk.cells[byteIndex];
+        if (cell?.dataset.sel) delete cell.dataset.sel;
+    }
+
+    #clearHighlightState(): void {
+        const chunk = this.#hlChunk ?? this.#highlightedChunk;
+        if (chunk) {
+            if (this.#hlSelA !== this.#hlSelB) {
+                const first = this.#hlSelA >> 1;
+                const last = (this.#hlSelB - 1) >> 1;
+                for (let bi = first; bi <= last; bi++) this.#clearCellSelection(chunk, bi);
+            }
+            if (this.#hlCur >= 0) {
+                const cell = chunk.cells[this.#hlCur >> 1];
+                if (cell?.dataset.cur) delete cell.dataset.cur;
+            }
         }
-        if (chunk.eofCell) {
-            chunk.eofCell.remove();
-            chunk.eofCell = null;
+        if (this.#hlGhost) {
+            this.#hlGhost.remove();
+            this.#hlGhost = null;
         }
+        this.#hlChunk = null;
+        this.#highlightedChunk = null;
+        this.#hlSelA = 0;
+        this.#hlSelB = 0;
+        this.#hlCur = -1;
     }
 
     #syncHighlights(): void {
-        const prev = this.#highlightedChunk;
-        if (prev) this.#clearChunkHighlight(prev);
         const chunk = this.#selChunk && this.#chunks.includes(this.#selChunk) ? this.#selChunk : null;
-        this.#highlightedChunk = chunk;
-        if (chunk) {
-            const len = chunk.digits.length;
-            const anchor = Math.max(0, Math.min(this.#anchorDigit, len));
-            const focus = Math.max(0, Math.min(this.#focusDigit, len));
-            const a = Math.min(anchor, focus);
-            const b = Math.max(anchor, focus);
-            if (a !== b) {
-                const firstByte = a >> 1;
-                const lastByte = (b - 1) >> 1;
-                for (let bi = firstByte; bi <= lastByte; bi++) {
-                    const cell = chunk.cells[bi];
-                    if (!cell) continue;
-                    const hiSel = bi * 2 >= a && bi * 2 < b;
-                    const loSel = bi * 2 + 1 >= a && bi * 2 + 1 < b;
-                    cell.dataset.sel = hiSel && loSel ? "b" : hiSel ? "h" : "l";
+        if (!chunk) {
+            this.#clearHighlightState();
+            this.#syncLatin1Highlight();
+            return;
+        }
+        if (this.#hlChunk !== chunk) {
+            this.#clearHighlightState();
+            this.#hlChunk = chunk;
+            this.#highlightedChunk = chunk;
+        }
+        const len = chunk.digits.length;
+        const anchor = Math.max(0, Math.min(this.#anchorDigit, len));
+        const focus = Math.max(0, Math.min(this.#focusDigit, len));
+        const a = Math.min(anchor, focus);
+        const b = Math.max(anchor, focus);
+        const hasSel = a !== b;
+
+        if (!hasSel) {
+            if (this.#hlSelA !== this.#hlSelB) {
+                const first = this.#hlSelA >> 1;
+                const last = (this.#hlSelB - 1) >> 1;
+                for (let bi = first; bi <= last; bi++) this.#clearCellSelection(chunk, bi);
+                this.#hlSelA = 0;
+                this.#hlSelB = 0;
+            }
+        } else {
+            const oldA = this.#hlSelA;
+            const oldB = this.#hlSelB;
+            const newFirst = a >> 1;
+            const newLast = (b - 1) >> 1;
+            if (oldA === oldB) {
+                for (let bi = newFirst; bi <= newLast; bi++) this.#setCellSelection(chunk, bi, a, b);
+            } else {
+                const oldFirst = oldA >> 1;
+                const oldLast = (oldB - 1) >> 1;
+                if (newFirst > oldFirst) {
+                    const stop = Math.min(oldLast, newFirst - 1);
+                    for (let bi = oldFirst; bi <= stop; bi++) this.#clearCellSelection(chunk, bi);
                 }
-            } else if (this.hasFocus()) {
-                if (focus < len) {
-                    const cell = chunk.cells[focus >> 1];
-                    if (cell) cell.dataset.cur = (focus & 1) === 0 ? "h" : "l";
-                } else if (focus === len) {
+                if (newLast < oldLast) {
+                    const start = Math.max(oldFirst, newLast + 1);
+                    for (let bi = start; bi <= oldLast; bi++) this.#clearCellSelection(chunk, bi);
+                }
+                if (oldFirst > newFirst) {
+                    const stop = Math.min(newLast, oldFirst - 1);
+                    for (let bi = newFirst; bi <= stop; bi++) this.#setCellSelection(chunk, bi, a, b);
+                }
+                if (oldLast < newLast) {
+                    const start = Math.max(newFirst, oldLast + 1);
+                    for (let bi = start; bi <= newLast; bi++) this.#setCellSelection(chunk, bi, a, b);
+                }
+                const overlapStart = Math.max(oldFirst, newFirst);
+                const overlapEnd = Math.min(oldLast, newLast);
+                if (overlapStart <= overlapEnd) {
+                    this.#setCellSelection(chunk, overlapStart, a, b);
+                    if (overlapEnd !== overlapStart) this.#setCellSelection(chunk, overlapEnd, a, b);
+                }
+            }
+            this.#hlSelA = a;
+            this.#hlSelB = b;
+        }
+
+        const newCur = !hasSel && this.hasFocus() ? focus : -1;
+        if (this.#hlCur !== newCur) {
+            if (this.#hlCur >= 0) {
+                const cell = chunk.cells[this.#hlCur >> 1];
+                if (cell?.dataset.cur) delete cell.dataset.cur;
+            }
+            this.#hlCur = newCur;
+            if (newCur >= 0) {
+                if (newCur < len) {
+                    const cell = chunk.cells[newCur >> 1];
+                    if (cell) cell.dataset.cur = (newCur & 1) === 0 ? "h" : "l";
+                } else if (newCur === len) {
                     const ghost = document.createElement("span");
                     ghost.className = "cw-hex-editor__byte cw-hex-editor__byte--ghost";
                     ghost.textContent = "\u00a0\u00a0";
                     ghost.dataset.cur = "h";
                     chunk.el.append(ghost);
-                    chunk.eofCell = ghost;
+                    this.#hlGhost = ghost;
                 }
+            } else if (this.#hlGhost) {
+                this.#hlGhost.remove();
+                this.#hlGhost = null;
             }
         }
         this.#syncLatin1Highlight();
@@ -673,19 +847,9 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
                 chunk.eofCell.remove();
                 chunk.eofCell = null;
             }
-            const frag = document.createDocumentFragment();
-            const cells: HTMLSpanElement[] = [];
-            for (let i = 0; i < digits.length; i += 2) {
-                const cell = this.#makeCell(i >> 1, digits);
-                frag.append(cell);
-                cells.push(cell);
-            }
-            chunk.el.replaceChildren(frag);
-            chunk.cells = cells;
-            chunk.el.style.setProperty(
-                "--hex-rows",
-                String(Math.ceil(chunk.byteCount / Math.max(1, this.#columns)))
-            );
+            this.#clearHighlightState();
+            chunk.cells = this.#buildChunkCells(chunk.el, digits);
+            this.#updateChunkRows(chunk);
             this.#refreshAddresses();
             this.#alignPairHeights();
         }
@@ -696,11 +860,30 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     }
 
     #commitEdit(chunk: HexChunk, result: { digits: string; caretDigit: number }, emit: boolean): void {
-        this.#applyChunkDigits(chunk, result.digits);
+        const beforeDigits = chunk.digits;
+        const beforeLen = beforeDigits.length;
+        const beforeAnchor = Math.max(0, Math.min(this.#anchorDigit, beforeLen));
+        const beforeFocus = Math.max(0, Math.min(this.#focusDigit, beforeLen));
+        const changed = this.#applyChunkDigits(chunk, result.digits);
         const len = chunk.digits.length;
         this.#selChunk = chunk;
         this.#anchorDigit = Math.max(0, Math.min(result.caretDigit, len));
         this.#focusDigit = this.#anchorDigit;
+        if (changed) {
+            const entry: HexHistoryEntry = {
+                chunk,
+                beforeDigits,
+                afterDigits: chunk.digits,
+                beforeAnchor,
+                beforeFocus,
+                afterAnchor: this.#anchorDigit,
+                afterFocus: this.#focusDigit
+            };
+            this.#undoStack.push(entry);
+            if (this.#undoStack.length > HEX_HISTORY_LIMIT) this.#undoStack.shift();
+            this.#redoStack = [];
+            this.#syncHistoryButtons();
+        }
         if (this.#selectMode) this.#setSelectMode(false);
         this.#syncHighlights();
         if (emit) this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
@@ -757,6 +940,17 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     #onKeyDown = (e: KeyboardEvent): void => {
         const key = String(e.key || "");
         const mod = e.ctrlKey || e.metaKey;
+        if (mod && key.toLowerCase() === "z") {
+            e.preventDefault();
+            if (e.shiftKey) this.redo();
+            else this.undo();
+            return;
+        }
+        if (mod && key.toLowerCase() === "y") {
+            e.preventDefault();
+            this.redo();
+            return;
+        }
         if (mod && key.toLowerCase() === "a") {
             e.preventDefault();
             this.selectAll();
@@ -925,6 +1119,13 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         if (this.#selectKeyBtn) this.#selectKeyBtn.setAttribute("aria-pressed", this.#selectMode ? "true" : "false");
         if (this.#helpKeyBtn) this.#helpKeyBtn.setAttribute("aria-expanded", this.#keypadHelpOpen ? "true" : "false");
         if (this.#keypadHelpEl) this.#keypadHelpEl.hidden = !this.#keypadHelpOpen;
+        if (this.#keypadToggleBtn) {
+            const open = this.hasAttribute("data-keypad");
+            this.#keypadToggleBtn.setAttribute("aria-pressed", open ? "true" : "false");
+            this.#keypadToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+            this.#keypadToggleBtn.title = open ? "Hide hex keypad" : "Show hex keypad";
+            this.#keypadToggleBtn.textContent = open ? "Keypad on" : "Keypad off";
+        }
     }
 
     #toggleSelectMode(): void {
@@ -945,17 +1146,20 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.#syncKeypadState();
     }
 
-    #confirmKeypad(): void {
-        if (this.#selectMode) this.#setSelectMode(false);
-        this.#keypadHelpOpen = false;
-        this.removeAttribute("data-keypad");
-        this.#syncKeypadState();
-        try {
-            HTMLElement.prototype.blur.call(this);
-        } catch {
-            /* blur optional */
+    #toggleKeypad = (e?: Event): void => {
+        if (e) {
+            e.preventDefault();
+            e.stopPropagation();
         }
-    }
+        const open = !this.hasAttribute("data-keypad");
+        if (open) this.setAttribute("data-keypad", "on");
+        else {
+            this.removeAttribute("data-keypad");
+            this.#keypadHelpOpen = false;
+            if (this.#selectMode) this.#setSelectMode(false);
+        }
+        this.#syncKeypadState();
+    };
 
     #requestReplaceFromClipboard(): void {
         const detail = {
@@ -1017,7 +1221,6 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         else if (action === "replace") this.#requestReplaceFromClipboard();
         else if (action === "select") this.#toggleSelectMode();
         else if (action === "help") this.#toggleKeypadHelp();
-        else if (action === "confirm") this.#confirmKeypad();
         else if (action === "all") this.selectAll();
     }
 
@@ -1286,12 +1489,8 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     }
 
     #alignPairHeights(): void {
-        const cols = Math.max(1, this.#columns);
         for (const chunk of this.#chunks) {
-            chunk.el.style.setProperty(
-                "--hex-rows",
-                String(Math.ceil(chunk.byteCount / cols))
-            );
+            this.#updateChunkRows(chunk);
             if (chunk.addressEl.style.minHeight) chunk.addressEl.style.minHeight = "";
             if (chunk.latin1El?.style.minHeight) chunk.latin1El.style.minHeight = "";
         }
@@ -1417,8 +1616,14 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.#selChunk = null;
         this.#anchorDigit = 0;
         this.#focusDigit = 0;
+        this.#hlChunk = null;
         this.#highlightedChunk = null;
+        this.#hlSelA = 0;
+        this.#hlSelB = 0;
+        this.#hlCur = -1;
+        this.#hlGhost = null;
         this.#latin1HighlightChunk = null;
+        this.#latin1HighlightKey = "";
         (this.#latin1Y ?? this.#latin1)?.replaceChildren();
         if (this.#addressRefreshRaf) {
             cancelAnimationFrame(this.#addressRefreshRaf);
@@ -1429,6 +1634,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     async #paintHex(bytes: Uint8Array): Promise<void> {
         const gen = ++this.#paintGen;
         this.#ensureTree();
+        this.#clearHistory();
         this.#loading = true;
         this.toggleAttribute("data-loading", true);
         this.setAttribute("aria-busy", "true");
@@ -1588,6 +1794,26 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             encSelect.addEventListener("change", this.#onEncodingChange);
             encLabel.append(encSelect);
 
+            const undoBtn = document.createElement("button");
+            undoBtn.type = "button";
+            undoBtn.className = "cw-hex-editor__bar-btn";
+            undoBtn.textContent = "Undo";
+            undoBtn.title = "Undo (Ctrl+Z)";
+            undoBtn.setAttribute("aria-label", "Undo");
+            undoBtn.setAttribute("data-hex-undo", "");
+            undoBtn.disabled = true;
+            undoBtn.addEventListener("click", () => this.undo());
+
+            const redoBtn = document.createElement("button");
+            redoBtn.type = "button";
+            redoBtn.className = "cw-hex-editor__bar-btn";
+            redoBtn.textContent = "Redo";
+            redoBtn.title = "Redo (Ctrl+Y / Ctrl+Shift+Z)";
+            redoBtn.setAttribute("aria-label", "Redo");
+            redoBtn.setAttribute("data-hex-redo", "");
+            redoBtn.disabled = true;
+            redoBtn.addEventListener("click", () => this.redo());
+
             const toggle = document.createElement("button");
             toggle.type = "button";
             toggle.className = "cw-hex-editor__toggle";
@@ -1597,10 +1823,17 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             toggle.textContent = "ASCII off";
             toggle.addEventListener("click", this.#toggleLatin1);
 
+            const keypadToggle = document.createElement("button");
+            keypadToggle.type = "button";
+            keypadToggle.className = "cw-hex-editor__toggle cw-hex-editor__keypad-toggle";
+            keypadToggle.setAttribute("aria-pressed", "false");
+            keypadToggle.setAttribute("aria-label", "Hex keypad");
+            keypadToggle.title = "Show hex keypad";
+            keypadToggle.textContent = "Keypad off";
+            keypadToggle.addEventListener("click", this.#toggleKeypad);
+
             const keypadDock = document.createElement("div");
             keypadDock.className = "cw-hex-editor__keypad-dock";
-            const confirmRow = document.createElement("div");
-            confirmRow.className = "cw-hex-editor__keypad-confirm-row";
             const helpEl = document.createElement("div");
             helpEl.className = "cw-hex-editor__keypad-help";
             helpEl.hidden = true;
@@ -1614,8 +1847,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
                 clipR: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5" width="13" height="15.5" rx="2"/><rect x="9" y="3" width="6" height="3.2" rx="1"/><text x="12" y="16.2" text-anchor="middle" font-size="9" font-weight="700" fill="currentColor" stroke="none">R</text></svg>',
                 cut: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="7" r="2.2"/><circle cx="6" cy="17" r="2.2"/><path d="M8 8.2 19 17M8 15.8 19 7"/></svg>',
                 copy: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="10" height="11" rx="2"/><path d="M6 15V6a2 2 0 0 1 2-2h9"/></svg>',
-                paste: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="3" width="6" height="3" rx="1"/></svg>',
-                confirm: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.2 4.2L19 6.8"/></svg>'
+                paste: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="3" width="6" height="3" rx="1"/></svg>'
             };
 
             type KeySpec = { label?: string; hexKey?: string; action?: string; icon?: keyof typeof ICONS; aria?: string; title?: string };
@@ -1640,8 +1872,6 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
                 return btn;
             };
 
-            const confirmBtn = addKey({ icon: "confirm", action: "confirm", aria: "Done", title: "Done" }, confirmRow);
-            confirmBtn.classList.add("cw-hex-editor__key--confirm");
             // Row-major order per keypad sketch (7 columns × 4 rows).
             const rows: KeySpec[][] = [
                 [
@@ -1681,9 +1911,17 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             keypadDock.addEventListener("pointerdown", this.#onKeypadPointerDown);
             keypadDock.addEventListener("click", this.#onKeypadClick);
 
-            confirmRow.append(confirmBtn);
-            keypadDock.append(confirmRow, helpEl, keypad);
-            bar.append(colsLabel, encLabel, toggle);
+            keypadDock.append(helpEl, keypad);
+            const primaryGroup = document.createElement("div");
+            primaryGroup.className = "cw-hex-editor__bar-group cw-hex-editor__bar-primary";
+            primaryGroup.append(colsLabel, encLabel);
+            const historyGroup = document.createElement("div");
+            historyGroup.className = "cw-hex-editor__bar-group cw-hex-editor__bar-history";
+            historyGroup.append(undoBtn, redoBtn);
+            const displayGroup = document.createElement("div");
+            displayGroup.className = "cw-hex-editor__bar-group cw-hex-editor__bar-toggles";
+            displayGroup.append(toggle, keypadToggle);
+            bar.append(primaryGroup, historyGroup, displayGroup);
             wrap.append(head, scroll, latin1, bar, keypadDock);
             shadow.replaceChildren(style, wrap);
 
@@ -1694,6 +1932,9 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             this.#latin1X = latin1X;
             this.#latin1Y = latin1Y;
             this.#toggle = toggle;
+            this.#undoBtn = undoBtn;
+            this.#redoBtn = redoBtn;
+            this.#keypadToggleBtn = keypadToggle;
             this.#columnsSelect = colsSelect;
             this.#encodingSelect = encSelect;
             this.#keypadEl = keypadDock;
@@ -1710,6 +1951,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             this.style.setProperty("--addr-chars", String(Math.max(6, this.#addrDigits)));
             this.#syncControls();
             this.#syncKeypadState();
+            this.#syncHistoryButtons();
             if (typeof ResizeObserver === "function") {
                 this.#resize = new ResizeObserver(this.#fitAll);
                 this.#resize.observe(scroll);

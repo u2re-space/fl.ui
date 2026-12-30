@@ -230,19 +230,22 @@ export const bytesToHexRowsSlice = (
     return lines.join("\n");
 };
 
+const HEX_BYTE_PAIRS = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
+
 export const bytesToCompactHex = (bytes: Uint8Array): string => {
-    let out = "";
-    for (let i = 0; i < bytes.length; i++) {
-        out += bytes[i].toString(16).padStart(2, "0");
-    }
-    return out;
+    const n = bytes.length;
+    const parts = new Array<string>(n);
+    for (let i = 0; i < n; i++) parts[i] = HEX_BYTE_PAIRS[bytes[i]];
+    return parts.join("");
 };
+
+const hexNibbleCode = (code: number): number => (code <= 57 ? code - 48 : (code | 32) - 87);
 
 const bytesFromHexFallback = (compact: string): Uint8Array => {
     const hex = padOddNibble(compactHexDigits(compact));
     const out = new Uint8Array(hex.length / 2);
-    for (let i = 0; i < out.length; i++) {
-        out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    for (let i = 0, j = 0; i < out.length; i++, j += 2) {
+        out[i] = (hexNibbleCode(hex.charCodeAt(j)) << 4) | hexNibbleCode(hex.charCodeAt(j + 1));
     }
     return out;
 };

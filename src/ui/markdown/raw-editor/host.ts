@@ -86,6 +86,19 @@ const isNativeCapacitorHost = (): boolean => {
 
 export const RAW_EDITOR_TAG = "cw-raw-editor";
 
+type RawHistoryEntry = {
+    start: number;
+    removed: string;
+    inserted: string;
+    beforeSel: [number, number];
+    afterSel: [number, number];
+    time: number;
+    kind: string;
+};
+
+const RAW_HISTORY_LIMIT = 200;
+const RAW_HISTORY_COALESCE_MS = 600;
+
 export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTMLElement : (Object as any)) {
     #pre: HTMLPreElement | null = null;
     #code: HTMLElement | null = null;
@@ -110,6 +123,19 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     #inlineTouch: { pointerId: number; startX: number; startY: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
     #suppressContextOnce = false;
     #pendingUrlRange: Range | null = null;
+    #undoBtn: HTMLButtonElement | null = null;
+    #redoBtn: HTMLButtonElement | null = null;
+    #cutBtn: HTMLButtonElement | null = null;
+    #copyBtn: HTMLButtonElement | null = null;
+    #pasteBtn: HTMLButtonElement | null = null;
+    #undoStack: RawHistoryEntry[] = [];
+    #redoStack: RawHistoryEntry[] = [];
+    #historyText: string | null = null;
+    #historySel: [number, number] = [0, 0];
+    #applyingHistory = false;
+    #highlightLanguage = "markdown";
+    #unsubHistoryKeys: (() => void) | null = null;
+    #unsubSelectionSync: (() => void) | null = null;
 
     get encoding(): HexTextEncoding {
         return this.#encoding;
@@ -221,6 +247,10 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.#srcBytes = null;
         this.#srcTextCache = null;
         this.#dirty = false;
+        this.#undoStack = [];
+        this.#redoStack = [];
+        this.#historyText = null;
+        this.#syncBarButtons();
         void this.#paintText(this.#srcText);
     }
 
@@ -230,6 +260,10 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.#srcText = null;
         this.#srcTextCache = null;
         this.#dirty = false;
+        this.#undoStack = [];
+        this.#redoStack = [];
+        this.#historyText = null;
+        this.#syncBarButtons();
         void this.#paintLatin1(bytes);
     }
 
@@ -247,6 +281,7 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         const code = this.#ensureTree();
         code.setAttribute("contenteditable", "plaintext-only");
         code.textContent = "\n";
+        this.#resetHistoryState("");
         if (this.#scroll) {
             this.#scroll.scrollTop = 0;
             this.#scroll.scrollLeft = 0;
@@ -284,6 +319,7 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         const n = this.#srcBytes?.length ?? this.#srcText?.length ?? (code.textContent?.length ?? 0);
         if (n > RAW_HIGHLIGHT_MAX_CHARS) return;
         const lang = language || languageFromFilename("") || "markdown";
+        this.#highlightLanguage = lang;
         attachCodeHighlight(code, { language: lang, lineNumbers: false });
     }
 
@@ -296,6 +332,8 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.#ensureTree();
         this.#bindEmptyFocus();
         this.#bindNewlines();
+        this.#bindHistoryKeys();
+        this.#bindSelectionSync();
         this.#bindScrollGuard();
         this.#bindInlineBase64();
         if (isNativeCapacitorHost()) this.#bindKeyboardPad();
@@ -310,6 +348,10 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.#unsubEmpty = null;
         this.#unsubNewlines?.();
         this.#unsubNewlines = null;
+        this.#unsubHistoryKeys?.();
+        this.#unsubHistoryKeys = null;
+        this.#unsubSelectionSync?.();
+        this.#unsubSelectionSync = null;
         this.#unbindInlineBase64();
     }
 
@@ -353,6 +395,414 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         const common = range.commonAncestorContainer;
         if (common !== code && !code.contains(common)) return null;
         return range.cloneRange();
+    }
+
+    #offsetAtDomPoint(container: Node, offset: number): number {
+        const code = this.#code;
+        if (!code) return 0;
+        if (container === code) {
+            let total = 0;
+            let index = 0;
+            for (let child = code.firstChild; child; child = child.nextSibling, index++) {
+                if (index >= offset) break;
+                total += child.textContent?.length ?? 0;
+            }
+            return total;
+        }
+        const nodes = this.#textNodesInCode();
+        let pos = 0;
+        for (const node of nodes) {
+            if (node === container) return pos + Math.max(0, Math.min(offset, node.data.length));
+            pos += node.data.length;
+        }
+        try {
+            const range = document.createRange();
+            range.setStart(code, 0);
+            range.setEnd(container, offset);
+            return range.toString().length;
+        } catch {
+            return 0;
+        }
+    }
+
+    #selectionOffsets(): [number, number] {
+        const code = this.#code;
+        if (!code) return [0, 0];
+        const root = this.shadowRoot as (ShadowRoot & { getSelection?: () => Selection | null }) | null;
+        const sel = root?.getSelection?.() ?? document.getSelection();
+        if (!sel || !sel.rangeCount) return [0, 0];
+        const range = sel.getRangeAt(0);
+        const common = range.commonAncestorContainer;
+        if (common !== code && !code.contains(common)) return [0, 0];
+        const start = this.#offsetAtDomPoint(range.startContainer, range.startOffset);
+        const end = this.#offsetAtDomPoint(range.endContainer, range.endOffset);
+        return [Math.min(start, end), Math.max(start, end)];
+    }
+
+    #selectionText(): string {
+        const [start, end] = this.#selectionOffsets();
+        const value = this.value;
+        const lo = Math.max(0, Math.min(start, value.length));
+        const hi = Math.max(lo, Math.min(end, value.length));
+        return hi > lo ? value.slice(lo, hi) : "";
+    }
+
+    #resetHistoryState(text?: string): void {
+        this.#undoStack = [];
+        this.#redoStack = [];
+        this.#historyText = text ?? this.value;
+        this.#historySel = [0, 0];
+        this.#syncBarButtons();
+    }
+
+    #syncBarButtons(): void {
+        if (this.#undoBtn) this.#undoBtn.disabled = this.#undoStack.length === 0;
+        if (this.#redoBtn) this.#redoBtn.disabled = this.#redoStack.length === 0;
+        if (this.#cutBtn || this.#copyBtn) {
+            const hasSelection = Boolean(this.#selectionText());
+            if (this.#cutBtn) this.#cutBtn.disabled = !hasSelection;
+            if (this.#copyBtn) this.#copyBtn.disabled = !hasSelection;
+        }
+    }
+
+    #recordHistory(inputType = ""): void {
+        if (this.#loading || this.#applyingHistory) return;
+        const afterText = this.value;
+        const afterSel = this.#selectionOffsets();
+        const beforeText = this.#historyText;
+        if (beforeText == null) {
+            this.#historyText = afterText;
+            this.#historySel = afterSel;
+            return;
+        }
+        if (afterText === beforeText) {
+            this.#historySel = afterSel;
+            return;
+        }
+        const beforeSel = this.#historySel;
+        let p = 0;
+        const max = Math.min(beforeText.length, afterText.length);
+        while (p < max && beforeText.charCodeAt(p) === afterText.charCodeAt(p)) p++;
+        let suffix = 0;
+        const maxSuffix = Math.min(beforeText.length - p, afterText.length - p);
+        while (
+            suffix < maxSuffix &&
+            beforeText.charCodeAt(beforeText.length - 1 - suffix) === afterText.charCodeAt(afterText.length - 1 - suffix)
+        ) {
+            suffix++;
+        }
+        const removed = beforeText.slice(p, beforeText.length - suffix);
+        const inserted = afterText.slice(p, afterText.length - suffix);
+        if (!removed && !inserted) {
+            this.#historySel = afterSel;
+            return;
+        }
+        const now = Date.now();
+        const kind = inputType || "";
+        const last = this.#undoStack[this.#undoStack.length - 1];
+        let merged = false;
+        if (last && now - last.time < RAW_HISTORY_COALESCE_MS && last.kind === kind) {
+            if (!last.removed && !removed && last.start + last.inserted.length === p) {
+                last.inserted += inserted;
+                last.afterSel = afterSel;
+                last.time = now;
+                merged = true;
+            } else if (!last.inserted && !inserted) {
+                if (p + removed.length === last.start) {
+                    last.start = p;
+                    last.removed = removed + last.removed;
+                    last.afterSel = afterSel;
+                    last.time = now;
+                    merged = true;
+                } else if (p === last.start) {
+                    last.removed += removed;
+                    last.afterSel = afterSel;
+                    last.time = now;
+                    merged = true;
+                }
+            }
+        }
+        if (!merged) {
+            this.#undoStack.push({
+                start: p,
+                removed,
+                inserted,
+                beforeSel,
+                afterSel,
+                time: now,
+                kind
+            });
+            if (this.#undoStack.length > RAW_HISTORY_LIMIT) this.#undoStack.shift();
+        }
+        this.#redoStack = [];
+        this.#historyText = afterText;
+        this.#historySel = afterSel;
+        this.#syncBarButtons();
+    }
+
+    get canUndo(): boolean {
+        return this.#undoStack.length > 0;
+    }
+
+    get canRedo(): boolean {
+        return this.#redoStack.length > 0;
+    }
+
+    undo(): boolean {
+        return this.#applyHistory(true);
+    }
+
+    redo(): boolean {
+        return this.#applyHistory(false);
+    }
+
+    #restoreSelection(sel: [number, number], textLength: number): void {
+        const code = this.#ensureTree();
+        const a = Math.max(0, Math.min(sel[0], textLength));
+        const b = Math.max(a, Math.min(sel[1], textLength));
+        const range = this.#rangeForOffsets(a, b);
+        try {
+            code.focus({ preventScroll: true });
+        } catch {
+            /* focus optional */
+        }
+        if (!range) return;
+        const root = this.shadowRoot as (ShadowRoot & { getSelection?: () => Selection | null }) | null;
+        const current = root?.getSelection?.() ?? document.getSelection();
+        if (!current) return;
+        current.removeAllRanges();
+        current.addRange(range);
+    }
+
+    #applyHistory(undo: boolean): boolean {
+        const source = undo ? this.#undoStack : this.#redoStack;
+        const entry = source.pop();
+        if (!entry) return false;
+        const current = this.value;
+        const start = entry.start;
+        let next: string;
+        let sel: [number, number];
+        if (undo) {
+            if (current.slice(start, start + entry.inserted.length) !== entry.inserted) {
+                this.#resetHistoryState();
+                return false;
+            }
+            next = current.slice(0, start) + entry.removed + current.slice(start + entry.inserted.length);
+            sel = entry.beforeSel;
+        } else {
+            if (current.slice(start, start + entry.removed.length) !== entry.removed) {
+                this.#resetHistoryState();
+                return false;
+            }
+            next = current.slice(0, start) + entry.inserted + current.slice(start + entry.removed.length);
+            sel = entry.afterSel;
+        }
+        const code = this.#ensureTree();
+        this.#applyingHistory = true;
+        try {
+            code.textContent = `${next}\n`;
+            this.#dirty = true;
+            this.#srcText = null;
+            this.#srcBytes = null;
+            this.#srcTextCache = null;
+            this.#historyText = next;
+            this.#historySel = sel;
+            (undo ? this.#redoStack : this.#undoStack).push(entry);
+            try {
+                this.highlight(this.#highlightLanguage);
+            } catch {
+                /* highlight optional */
+            }
+            this.#restoreSelection(sel, next.length);
+            code.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        } finally {
+            this.#applyingHistory = false;
+        }
+        this.#syncBarButtons();
+        return true;
+    }
+
+    copySelection(): boolean {
+        const text = this.#selectionText();
+        if (!text) {
+            this.#emitNotice("Select text to copy");
+            return false;
+        }
+        const ev = new CustomEvent("cwsp-raw-copy", {
+            bubbles: true,
+            composed: true,
+            cancelable: true,
+            detail: { text, cut: false }
+        });
+        if (!this.dispatchEvent(ev)) {
+            try {
+                void navigator.clipboard?.writeText?.(text)?.catch?.(() => undefined);
+            } catch {
+                /* clipboard unavailable */
+            }
+        }
+        return true;
+    }
+
+    cutSelection(): boolean {
+        const text = this.#selectionText();
+        if (!text) {
+            this.#emitNotice("Select text to cut");
+            return false;
+        }
+        const ev = new CustomEvent("cwsp-raw-copy", {
+            bubbles: true,
+            composed: true,
+            cancelable: true,
+            detail: { text, cut: true }
+        });
+        if (!this.dispatchEvent(ev)) {
+            try {
+                void navigator.clipboard?.writeText?.(text)?.catch?.(() => undefined);
+            } catch {
+                /* clipboard unavailable */
+            }
+        }
+        return this.#deleteSelection();
+    }
+
+    pasteFromClipboard(): void {
+        const detail = {
+            apply: (text: string): void => {
+                if (text) this.insertTextAtSelection(text);
+            }
+        };
+        const ev = new CustomEvent("cwsp-raw-paste", {
+            bubbles: true,
+            composed: true,
+            cancelable: true,
+            detail
+        });
+        if (!this.dispatchEvent(ev)) return;
+        try {
+            void navigator.clipboard
+                ?.readText?.()
+                ?.then((text) => {
+                    if (text) detail.apply(text);
+                })
+                ?.catch?.(() => undefined);
+        } catch {
+            /* clipboard unavailable */
+        }
+    }
+
+    #deleteSelection(): boolean {
+        const range = this.#selectedCodeRange();
+        if (!range) return false;
+        const code = this.#ensureTree();
+        code.focus({ preventScroll: true });
+        const root = this.shadowRoot as (ShadowRoot & { getSelection?: () => Selection | null }) | null;
+        const sel = root?.getSelection?.() ?? document.getSelection();
+        if (sel) {
+            sel.removeAllRanges();
+            sel.addRange(range);
+        }
+        let ok = false;
+        try {
+            ok = document.execCommand("delete", false);
+        } catch {
+            ok = false;
+        }
+        if (!ok) {
+            range.deleteContents();
+            range.collapse(true);
+            sel?.removeAllRanges();
+            sel?.addRange(range);
+        }
+        const data = code.textContent || "";
+        if (!data.endsWith("\n")) code.append("\n");
+        if (!ok) code.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        this.#syncBarButtons();
+        return true;
+    }
+
+    insertTextAtSelection(text: string): boolean {
+        const code = this.#ensureTree();
+        const root = this.shadowRoot as (ShadowRoot & { getSelection?: () => Selection | null }) | null;
+        const sel = root?.getSelection?.() ?? document.getSelection();
+        code.focus({ preventScroll: true });
+        let inside = false;
+        if (sel && sel.rangeCount) {
+            const common = sel.getRangeAt(0).commonAncestorContainer;
+            inside = common === code || code.contains(common);
+        }
+        if (!inside) this.#placeCaretBeforeTrailingPad();
+        let ok = false;
+        try {
+            ok = document.execCommand("insertText", false, text);
+        } catch {
+            ok = false;
+        }
+        if (!ok) {
+            const range = this.#selectedCodeRange() ?? this.#rangeForOffsets(this.value.length, this.value.length);
+            if (!range) return false;
+            range.deleteContents();
+            const node = document.createTextNode(text);
+            range.insertNode(node);
+            range.setStartAfter(node);
+            range.collapse(true);
+            sel?.removeAllRanges();
+            sel?.addRange(range);
+            const data = code.textContent || "";
+            if (!data.endsWith("\n")) code.append("\n");
+            code.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        }
+        this.#syncBarButtons();
+        return true;
+    }
+
+    #bindHistoryKeys(): void {
+        const code = this.#code;
+        if (!code || this.#unsubHistoryKeys) return;
+        const onKey = (e: KeyboardEvent): void => {
+            const mod = e.ctrlKey || e.metaKey;
+            if (!mod || e.altKey) return;
+            const key = String(e.key || "").toLowerCase();
+            if (key === "z") {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.shiftKey) this.redo();
+                else this.undo();
+            } else if (key === "y") {
+                e.preventDefault();
+                e.stopPropagation();
+                this.redo();
+            }
+        };
+        code.addEventListener("keydown", onKey, true);
+        this.#unsubHistoryKeys = () => code.removeEventListener("keydown", onKey, true);
+    }
+
+    #bindSelectionSync(): void {
+        const code = this.#code;
+        if (!code || this.#unsubSelectionSync) return;
+        const onChange = (): void => {
+            if (this.#historyText === this.value) {
+                this.#historySel = this.#selectionOffsets();
+            }
+            this.#syncBarButtons();
+        };
+        code.addEventListener("keyup", onChange);
+        code.addEventListener("mouseup", onChange);
+        code.addEventListener("pointerup", onChange);
+        code.addEventListener("touchend", onChange);
+        this.addEventListener("focusin", onChange);
+        this.addEventListener("focusout", onChange);
+        document.addEventListener("selectionchange", onChange);
+        this.#unsubSelectionSync = () => {
+            code.removeEventListener("keyup", onChange);
+            code.removeEventListener("mouseup", onChange);
+            code.removeEventListener("pointerup", onChange);
+            code.removeEventListener("touchend", onChange);
+            this.removeEventListener("focusin", onChange);
+            this.removeEventListener("focusout", onChange);
+            document.removeEventListener("selectionchange", onChange);
+        };
     }
 
     #textNodesInCode(): Text[] {
@@ -1091,6 +1541,7 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.toggleAttribute("data-loading", false);
         this.removeAttribute("aria-busy");
         code.setAttribute("contenteditable", "plaintext-only");
+        this.#resetHistoryState();
     }
 
     async #paintText(text: string): Promise<void> {
@@ -1148,12 +1599,14 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.#finishPaint(gen, code);
     }
 
-    #onRawInput = (): void => {
-        if (this.#loading) return;
+    #onRawInput = (e?: Event): void => {
+        if (this.#loading || this.#applyingHistory) return;
         this.#dirty = true;
         this.#srcText = null;
         this.#srcBytes = null;
         this.#srcTextCache = null;
+        this.#recordHistory(e instanceof InputEvent ? e.inputType : "");
+        this.#syncBarButtons();
     };
 
     #ensureTree(): HTMLElement {
@@ -1218,6 +1671,41 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             inputLabel.append(inputSelect);
             this.#inputModeSelect = inputSelect;
 
+            const makeActionBtn = (
+                label: string,
+                title: string,
+                dataset: string,
+                onClick: () => void
+            ): HTMLButtonElement => {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "cw-raw-editor__btn";
+                btn.textContent = label;
+                btn.title = title;
+                btn.setAttribute("aria-label", title);
+                btn.setAttribute(dataset, "");
+                btn.addEventListener("click", () => {
+                    this.#ensureTree();
+                    onClick();
+                    this.#syncBarButtons();
+                });
+                return btn;
+            };
+            const undoBtn = makeActionBtn("Undo", "Undo (Ctrl+Z)", "data-raw-undo", () => this.undo());
+            const redoBtn = makeActionBtn("Redo", "Redo (Ctrl+Y / Ctrl+Shift+Z)", "data-raw-redo", () => this.redo());
+            const cutBtn = makeActionBtn("Cut", "Cut selection", "data-raw-cut", () => this.cutSelection());
+            const copyBtn = makeActionBtn("Copy", "Copy selection", "data-raw-copy", () => this.copySelection());
+            const pasteBtn = makeActionBtn("Paste", "Paste from clipboard", "data-raw-paste", () => this.pasteFromClipboard());
+            undoBtn.disabled = true;
+            redoBtn.disabled = true;
+            cutBtn.disabled = true;
+            copyBtn.disabled = true;
+            this.#undoBtn = undoBtn;
+            this.#redoBtn = redoBtn;
+            this.#cutBtn = cutBtn;
+            this.#copyBtn = copyBtn;
+            this.#pasteBtn = pasteBtn;
+
             const makeUrlBtn = (mode: "encode" | "decode"): HTMLButtonElement => {
                 const btn = document.createElement("button");
                 btn.type = "button";
@@ -1236,7 +1724,17 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
                 });
                 return btn;
             };
-            bar.append(label, inputLabel, makeUrlBtn("encode"), makeUrlBtn("decode"));
+            bar.append(
+                label,
+                inputLabel,
+                undoBtn,
+                redoBtn,
+                cutBtn,
+                copyBtn,
+                pasteBtn,
+                makeUrlBtn("encode"),
+                makeUrlBtn("decode")
+            );
 
             shadow.replaceChildren(style, scroll, bar);
             this.#scroll = scroll;
@@ -1245,6 +1743,9 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             this.#encodingSelect = select;
             this.setEncoding(this.#encoding, false);
             this.#applyInputMode();
+            this.#bindHistoryKeys();
+            this.#bindSelectionSync();
+            this.#syncBarButtons();
             this.#bindInlineBase64();
         }
         return this.#code;
