@@ -295,9 +295,14 @@ export const RAW_EDITOR_SHADOW_CSS = `
     max-width: calc(100% - 1rem);
     box-sizing: border-box;
     padding: 0.15rem 0.25rem;
-    border: 1px solid rgba(128, 128, 128, 0.3);
+    border: 1px solid rgba(128, 128, 128, 0.45);
     border-radius: 0.45rem;
-    background: rgba(128, 128, 128, 0.16);
+    /* WHY: floating over code — keep text readable while preserving a blurred glass surface. */
+    background: rgba(128, 128, 128, 0.82);
+    background: color-mix(in oklab, var(--view-bg, Canvas) 88%, transparent);
+    -webkit-backdrop-filter: blur(12px) saturate(1.15);
+    backdrop-filter: blur(12px) saturate(1.15);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
     color: var(--view-fg, inherit);
     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
     font-size: 0.68rem;
@@ -662,9 +667,14 @@ export const RAW_EDITOR_CAPACITOR_CSS = `
     max-width: calc(100% - 1rem);
     box-sizing: border-box;
     padding: 0.15rem 0.25rem;
-    border: 1px solid rgba(128, 128, 128, 0.3);
+    border: 1px solid rgba(128, 128, 128, 0.45);
     border-radius: 0.45rem;
-    background: rgba(128, 128, 128, 0.16);
+    /* WHY: floating over code — keep text readable while preserving a blurred glass surface. */
+    background: rgba(128, 128, 128, 0.82);
+    background: color-mix(in oklab, var(--view-bg, Canvas) 88%, transparent);
+    -webkit-backdrop-filter: blur(12px) saturate(1.15);
+    backdrop-filter: blur(12px) saturate(1.15);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
     color: var(--view-fg, inherit);
     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
     font-size: 0.68rem;
