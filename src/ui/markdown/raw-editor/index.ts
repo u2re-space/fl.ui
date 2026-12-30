@@ -1,6 +1,8 @@
 export {
     CwRawEditorElement,
     RAW_EDITOR_TAG,
+    RAW_INPUT_MODES,
+    normalizeRawInputMode,
     createRawEditorHost,
     ensureRawEditor,
     isRawEditorHost,

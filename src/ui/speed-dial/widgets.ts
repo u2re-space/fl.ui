@@ -493,6 +493,25 @@ export const createClockWidgetNode = (item?: SpeedDialItem): HTMLElement => {
     return el;
 };
 
+export const DEFAULT_WIDGET_SEARCH_ENTER_KEY_HINT = "search";
+export const WIDGET_SEARCH_ENTER_KEY_HINT_OPTIONS: Array<[string, string]> = [
+    ["", "Auto (browser default)"],
+    ["search", "Search"],
+    ["go", "Go"],
+    ["enter", "Enter"],
+    ["done", "Done"],
+    ["next", "Next"],
+    ["previous", "Previous"],
+    ["send", "Send"]
+];
+const VALID_WIDGET_ENTER_KEY_HINTS = new Set(["search", "go", "enter", "done", "next", "previous", "send"]);
+export const normalizeWidgetSearchEnterKeyHint = (raw: unknown): string => {
+    if (raw === undefined || raw === null) return DEFAULT_WIDGET_SEARCH_ENTER_KEY_HINT;
+    const v = String(raw).trim().toLowerCase();
+    if (!v || v === "auto" || v === "default") return "";
+    return VALID_WIDGET_ENTER_KEY_HINTS.has(v) ? v : DEFAULT_WIDGET_SEARCH_ENTER_KEY_HINT;
+};
+
 export const createSearchWidgetNode = (item?: SpeedDialItem): HTMLElement => {
     const el = document.createElement("form");
     el.className = "sd-widget sd-widget--search";
@@ -503,6 +522,30 @@ export const createSearchWidgetNode = (item?: SpeedDialItem): HTMLElement => {
     input.placeholder = "Search";
     input.autocomplete = "off";
     input.setAttribute("aria-label", "Search");
+    const applyEnterKeyHint = (): void => {
+        const hint = normalizeWidgetSearchEnterKeyHint(getSpeedDialMeta(item?.id)?.searchEnterKeyHint);
+        if (hint) {
+            input.setAttribute("enterkeyhint", hint);
+            try {
+                (input as HTMLInputElement & { enterKeyHint?: string }).enterKeyHint = hint;
+            } catch {
+                /* older WebView */
+            }
+        } else {
+            try {
+                (input as HTMLInputElement & { enterKeyHint?: string }).enterKeyHint = "";
+            } catch {
+                /* older WebView */
+            }
+            input.removeAttribute("enterkeyhint");
+        }
+    };
+    applyEnterKeyHint();
+    input.addEventListener("pointerdown", (ev) => {
+        applyEnterKeyHint();
+        ev.stopPropagation();
+    });
+    input.addEventListener("focus", applyEnterKeyHint);
     el.addEventListener("submit", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -514,7 +557,6 @@ export const createSearchWidgetNode = (item?: SpeedDialItem): HTMLElement => {
         );
     });
     /* WHY: only the field eats the pointer — the tile must stay draggable. */
-    input.addEventListener("pointerdown", (ev) => ev.stopPropagation());
     el.append(input);
     return el;
 };

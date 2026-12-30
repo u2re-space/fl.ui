@@ -279,11 +279,15 @@ export const RAW_EDITOR_SHADOW_CSS = `
 .cw-raw-editor__bar {
     position: absolute;
     right: 0.5rem;
-    bottom: 0.4rem;
+    /* WHY: overlay IME (Capacitor + VirtualKeyboard overlays-content) hides bottom chrome. */
+    bottom: calc(0.4rem + var(--virtual-keyboard-height, env(keyboard-inset-height, 0px)));
     z-index: 6;
     display: inline-flex;
     align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 0.25rem;
+    max-width: calc(100% - 1rem);
     box-sizing: border-box;
     padding: 0.15rem 0.25rem;
     border: 1px solid rgba(128, 128, 128, 0.3);
@@ -639,11 +643,15 @@ export const RAW_EDITOR_CAPACITOR_CSS = `
 .cw-raw-editor__bar {
     position: absolute;
     right: 0.5rem;
-    bottom: 0.4rem;
+    /* WHY: overlay IME (Capacitor + VirtualKeyboard overlays-content) hides bottom chrome. */
+    bottom: calc(0.4rem + var(--virtual-keyboard-height, env(keyboard-inset-height, 0px)));
     z-index: 6;
     display: inline-flex;
     align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 0.25rem;
+    max-width: calc(100% - 1rem);
     box-sizing: border-box;
     padding: 0.15rem 0.25rem;
     border: 1px solid rgba(128, 128, 128, 0.3);

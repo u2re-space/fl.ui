@@ -110,6 +110,8 @@ export interface SpeedDialItemMeta {
     searchEngine?: string;
     /** Search widget custom URL template (when `searchEngine` is `custom`); `%s` is the query. */
     searchUrl?: string;
+    /** Search widget IME enter key hint (`search` default, `go`, `done`, … or empty for auto). */
+    searchEnterKeyHint?: string;
     /**
      * Open destination:
      * - `native-window` — new browser window / mono native immersive

@@ -25,6 +25,42 @@ import { rawEditorShadowCss } from "./styles";
 
 const RAW_HIGHLIGHT_MAX_CHARS = 48_000;
 const RAW_ENCODING_LS_KEY = "cwsp:text-encoding";
+const RAW_INPUT_MODE_LS_KEY = "cwsp:input-mode";
+const VALID_RAW_INPUT_MODES = new Set([
+    "none",
+    "text",
+    "decimal",
+    "numeric",
+    "tel",
+    "search",
+    "email",
+    "url"
+]);
+/** HTML inputmode choices for the raw editor keyboard (empty = device default). */
+export const RAW_INPUT_MODES: Array<[string, string]> = [
+    ["", "Auto"],
+    ["none", "None"],
+    ["text", "Text"],
+    ["decimal", "Decimal"],
+    ["numeric", "Numeric"],
+    ["tel", "Tel"],
+    ["search", "Search"],
+    ["email", "Email"],
+    ["url", "URL"]
+];
+export const normalizeRawInputMode = (raw: unknown): string => {
+    const v = String(raw ?? "").trim().toLowerCase();
+    return VALID_RAW_INPUT_MODES.has(v) ? v : "";
+};
+const defaultRawInputMode = (): string => {
+    try {
+        const raw = globalThis.localStorage?.getItem?.(RAW_INPUT_MODE_LS_KEY);
+        if (raw != null) return normalizeRawInputMode(raw);
+    } catch {
+        /* private mode */
+    }
+    return "";
+};
 
 const defaultRawEncoding = (): HexTextEncoding => {
     try {
@@ -66,7 +102,9 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     #paintGen = 0;
     #scrollGuard: KeyboardScrollGuard | null = null;
     #encodingSelect: HTMLSelectElement | null = null;
+    #inputModeSelect: HTMLSelectElement | null = null;
     #encoding: HexTextEncoding = defaultRawEncoding();
+    #inputMode: string = defaultRawInputMode();
     #inlineBoundCode: HTMLElement | null = null;
     #unsubInline: (() => void) | null = null;
     #inlineTouch: { pointerId: number; startX: number; startY: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
@@ -110,6 +148,58 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         const target = e.currentTarget as HTMLSelectElement | null;
         if (!target) return;
         this.setEncoding(target.value, true);
+    };
+
+    get rawInputMode(): string {
+        return this.#inputMode;
+    }
+
+    set rawInputMode(raw: string) {
+        this.setInputMode(raw, true);
+    }
+
+    #applyInputMode(): void {
+        const code = this.#code;
+        /* WHY: inputmode is a global attribute; contenteditable needs it on the editable code node. */
+        if (this.#inputMode) {
+            this.setAttribute("inputmode", this.#inputMode);
+            code?.setAttribute("inputmode", this.#inputMode);
+        } else {
+            this.removeAttribute("inputmode");
+            code?.removeAttribute("inputmode");
+        }
+        this.setAttribute("data-input-mode", this.#inputMode || "auto");
+    }
+
+    setInputMode(raw: string, emit = false): void {
+        const next = normalizeRawInputMode(raw);
+        this.#inputMode = next;
+        if (this.#inputModeSelect) this.#inputModeSelect.value = next;
+        this.#applyInputMode();
+        try {
+            globalThis.localStorage?.setItem?.(RAW_INPUT_MODE_LS_KEY, next);
+        } catch {
+            /* private mode */
+        }
+        if (emit) {
+            try {
+                this.dispatchEvent(
+                    new CustomEvent("cwsp-raw-input-mode-change", {
+                        detail: { inputMode: next },
+                        bubbles: true,
+                        composed: true
+                    })
+                );
+            } catch {
+                /* ignore */
+            }
+        }
+    }
+
+    #onInputModeChange = (e: Event): void => {
+        const target = e.currentTarget as HTMLSelectElement | null;
+        if (!target) return;
+        this.setInputMode(target.value, true);
     };
 
     get value(): string {
@@ -938,7 +1028,15 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
      * Viewport already writes --virtual-keyboard-height on <html>; copy CSS-px here. */
     #bindKeyboardPad(): void {
         if (this.#unsubScreen) return;
-        const on = (): void => this.#stampKeyboardPad();
+        const on = (): void => {
+            this.#stampKeyboardPad();
+            /* WHY: Viewport updates html var in rAF; restamp next frame so inline copy is never stale. */
+            if (typeof requestAnimationFrame === "function") {
+                requestAnimationFrame(() => {
+                    if (this.isConnected) this.#stampKeyboardPad();
+                });
+            }
+        };
         window.addEventListener("keyboardDidShow", on);
         window.addEventListener("keyboardWillShow", on);
         window.addEventListener("keyboardDidHide", on);
@@ -1104,6 +1202,22 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             select.addEventListener("change", this.#onEncodingChange);
             label.append(select);
 
+            const inputLabel = document.createElement("label");
+            inputLabel.textContent = "Input ";
+            const inputSelect = document.createElement("select");
+            inputSelect.setAttribute("data-raw-input-mode", "");
+            inputSelect.setAttribute("aria-label", "Keyboard input mode");
+            for (const [value, text] of RAW_INPUT_MODES) {
+                const opt = document.createElement("option");
+                opt.value = value;
+                opt.textContent = text;
+                inputSelect.append(opt);
+            }
+            inputSelect.value = this.#inputMode;
+            inputSelect.addEventListener("change", this.#onInputModeChange);
+            inputLabel.append(inputSelect);
+            this.#inputModeSelect = inputSelect;
+
             const makeUrlBtn = (mode: "encode" | "decode"): HTMLButtonElement => {
                 const btn = document.createElement("button");
                 btn.type = "button";
@@ -1122,7 +1236,7 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
                 });
                 return btn;
             };
-            bar.append(label, makeUrlBtn("encode"), makeUrlBtn("decode"));
+            bar.append(label, inputLabel, makeUrlBtn("encode"), makeUrlBtn("decode"));
 
             shadow.replaceChildren(style, scroll, bar);
             this.#scroll = scroll;
@@ -1130,6 +1244,7 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             this.#code = code;
             this.#encodingSelect = select;
             this.setEncoding(this.#encoding, false);
+            this.#applyInputMode();
             this.#bindInlineBase64();
         }
         return this.#code;

@@ -407,11 +407,10 @@ const fileFromReadEcho = async (
     const hex = String(echo.hex || "");
     const fromHex = hex ? bytesFromCompactHex(hex) : null;
     if (fromHex) return new File([fromHex], name, { type: mime || "application/octet-stream" });
-    const text = echo.text != null || echo.content != null
-        ? String(echo.text || echo.content || "")
-        : "";
-    /* WHY: empty File used to look like a successful Open — viewer then painted nothing. */
-    if (text) return new File([text], name, { type: mime || "text/markdown" });
+    const hasText = echo.text != null || echo.content != null;
+    const text = hasText ? String(echo.text ?? echo.content ?? "") : "";
+    /* WHY: reflect zero-byte text files as valid empty documents; only absent body is null. */
+    if (hasText) return new File([text], name, { type: mime || "text/markdown" });
     const data = String(echo.data || echo.dataUrl || "");
     if (data) return dataUrlToFile(data, name, mime);
     return null;
@@ -438,7 +437,8 @@ const documentFromLoadEcho = (echo: Record<string, unknown>): CapacitorLoadedDoc
         : null;
     const content = String(echo.content ?? echo.text ?? nested?.content ?? nested?.text ?? "");
     const hex = String(echo.hex ?? nested?.hex ?? "").trim();
-    if (!content && !hex) return null;
+    const hasContent = echo.content != null || echo.text != null || nested?.content != null || nested?.text != null;
+    if (!hasContent && !hex) return null;
     const virtualPath =
         String(echo.virtualPath || echo.path || nested?.virtualPath || nested?.path || "").trim()
         || toNativeStorageVirtualPath(String(echo.uri || echo.url || nested?.uri || nested?.url || ""));
@@ -467,8 +467,7 @@ export const fileFromCapacitorDocument = (doc: CapacitorLoadedDocument): File | 
         const bytes = bytesFromCompactHex(doc.hex);
         if (bytes) return new File([bytes], name, { type: mime });
     }
-    if (doc.content) return new File([doc.content], name, { type: mime || "text/plain" });
-    return null;
+    return new File([doc.content || ""], name, { type: mime || "text/plain" });
 };
 
 export const loadCapacitorDocument = async (input: {
@@ -788,8 +787,9 @@ export const openNativeStorageDocument = async (): Promise<NativeOpenDocumentRes
             file = null;
         }
     } else {
-        const text = String(echo.text || echo.content || "");
-        if (text) file = new File([text], name, { type: mime || "text/markdown" });
+        const hasText = echo.text != null || echo.content != null;
+        const text = hasText ? String(echo.text ?? echo.content ?? "") : "";
+        if (hasText) file = new File([text], name, { type: mime || "text/markdown" });
         else if (uri) {
             const loaded = await loadCapacitorDocument({ uri, path: virtualPath });
             if (loaded?.hex) {

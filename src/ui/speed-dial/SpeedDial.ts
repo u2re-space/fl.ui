@@ -109,6 +109,7 @@ import {
     normalizeAndroidWidgetClickAction,
     normalizeWidgetClockAction,
     normalizeWidgetSearchEngine,
+    normalizeWidgetSearchEnterKeyHint,
     openWidgetPicker,
     refreshAndroidWidgetSnapshots,
     releaseAndroidWidget,
@@ -2674,7 +2675,8 @@ const openItemEditor = (item?: SpeedDialItem, opts?: {
             workingMeta?.searchEngine,
             String(workingMeta?.searchUrl || "").trim() ? "custom" : "google"
         ),
-        searchUrl: String(workingMeta?.searchUrl || "")
+        searchUrl: String(workingMeta?.searchUrl || ""),
+        searchEnterKeyHint: normalizeWidgetSearchEnterKeyHint(workingMeta?.searchEnterKeyHint)
     };
 
     openShortcutEditor({
@@ -2705,7 +2707,8 @@ const openItemEditor = (item?: SpeedDialItem, opts?: {
             clockAction: draft.clockAction,
             androidWidgetClickAction: draft.androidWidgetClickAction,
             searchEngine: draft.searchEngine,
-            searchUrl: draft.searchUrl
+            searchUrl: draft.searchUrl,
+            searchEnterKeyHint: draft.searchEnterKeyHint
         },
         actionOptions: getActionOptions(),
         viewOptions: [...NAVIGATION_SHORTCUTS].map((shortcut: { view: string; label: string; icon: string }) => ({
@@ -2824,6 +2827,7 @@ const openItemEditor = (item?: SpeedDialItem, opts?: {
                     String(next.searchUrl || "").trim() ? "custom" : "google"
                 );
                 workingMeta.searchUrl = String(next.searchUrl || "").trim();
+                workingMeta.searchEnterKeyHint = normalizeWidgetSearchEnterKeyHint(next.searchEnterKeyHint);
                 workingMeta.action = "widget";
             } else {
                 disposeWidgetNode(workingItem.id);

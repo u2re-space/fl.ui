@@ -194,7 +194,13 @@ export class FileManager extends UIElement {
         </div>`
 
         //
-        return H`<div part="root" class="fm-root" data-with-sidebar=${sidebarVisible}>${toolbar}${content}</div>`;
+        const root = H`<div part="root" class="fm-root" data-with-sidebar=${sidebarVisible}>${toolbar}${content}</div>` as HTMLElement;
+        const addressInput = root.querySelector<HTMLInputElement>('input[name="address"]');
+        if (addressInput) {
+            addressInput.setAttribute("inputmode", "url");
+            addressInput.inputMode = "url";
+        }
+        return root;
     }
 }
 

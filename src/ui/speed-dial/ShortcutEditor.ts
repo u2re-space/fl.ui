@@ -23,9 +23,11 @@ import {
     DEFAULT_WIDGET_SEARCH_ENGINE,
     WIDGET_CLOCK_ACTION_OPTIONS,
     WIDGET_SEARCH_ENGINE_OPTIONS,
+    WIDGET_SEARCH_ENTER_KEY_HINT_OPTIONS,
     normalizeAndroidWidgetClickAction,
     normalizeWidgetClockAction,
-    normalizeWidgetSearchEngine
+    normalizeWidgetSearchEngine,
+    normalizeWidgetSearchEnterKeyHint
 } from "./widgets";
 import { attachIconResourcePickButton } from "./icon-resource-picker";
 import { getLauncherBridgeForSpeedDial } from "./action-registry";
@@ -132,6 +134,7 @@ export type ShortcutEditorDraft = {
     widgetTile?: boolean;
     searchEngine?: string;
     searchUrl?: string;
+    searchEnterKeyHint?: string;
 };
 
 type ShortcutEditorOptions = {
@@ -352,6 +355,14 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
                     <label for="sd-edit-search-url">Custom search URL (%s = query)</label>
                     <input id="sd-edit-search-url" name="searchUrl" type="url" placeholder="https://www.google.com/search?q=%s" />
                 </div>
+                <div class="modal-field" data-field="search-enterkeyhint">
+                    <label for="sd-edit-search-enterkeyhint">Enter key hint</label>
+                    <select id="sd-edit-search-enterkeyhint" name="searchEnterKeyHint">
+                        ${WIDGET_SEARCH_ENTER_KEY_HINT_OPTIONS.map(
+                            ([value, label]) => `<option value="${value}">${label}</option>`
+                        ).join("")}
+                    </select>
+                </div>
                 <div class="modal-field">
                     <label for="sd-edit-description">Description</label>
                     <textarea id="sd-edit-description" name="description" rows="2" placeholder="Optional description"></textarea>
@@ -409,6 +420,7 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
     const androidWidgetClickActionField = form?.querySelector('[data-field="android-widget-click-action"]') as HTMLElement | null;
     const searchEngineField = form?.querySelector('[data-field="search-engine"]') as HTMLElement | null;
     const searchUrlField = form?.querySelector('[data-field="search-url"]') as HTMLElement | null;
+    const searchEnterKeyHintField = form?.querySelector('[data-field="search-enterkeyhint"]') as HTMLElement | null;
     const widgetKindSelect = form?.querySelector('select[name="widgetKind"]') as HTMLSelectElement | null;
     const spanColsInput = form?.querySelector('input[name="spanCols"]') as HTMLInputElement | null;
     const spanRowsInput = form?.querySelector('input[name="spanRows"]') as HTMLInputElement | null;
@@ -417,6 +429,7 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
     const androidWidgetClickActionSelect = form?.querySelector('select[name="androidWidgetClickAction"]') as HTMLSelectElement | null;
     const searchEngineSelect = form?.querySelector('select[name="searchEngine"]') as HTMLSelectElement | null;
     const searchUrlInput = form?.querySelector('input[name="searchUrl"]') as HTMLInputElement | null;
+    const searchEnterKeyHintSelect = form?.querySelector('select[name="searchEnterKeyHint"]') as HTMLSelectElement | null;
 
     const packageNameOf = (): string => String(initial.packageName || "").trim();
     const pageUrlOf = (): string => {
@@ -474,6 +487,9 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
               : DEFAULT_WIDGET_SEARCH_ENGINE;
     }
     fillTextControl(searchUrlInput, initialSearchUrl);
+    if (searchEnterKeyHintSelect) {
+        searchEnterKeyHintSelect.value = normalizeWidgetSearchEnterKeyHint(initial.searchEnterKeyHint);
+    }
 
     fillTextControl(labelInput, labelValue);
     fillTextControl(iconInput, iconValue);
@@ -695,6 +711,7 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
         toggleField(clockActionField, widgetOn && kind === "clock");
         toggleField(androidWidgetClickActionField, widgetOn && kind === "android");
         toggleField(searchEngineField, widgetOn && kind === "search");
+        toggleField(searchEnterKeyHintField, widgetOn && kind === "search");
         toggleField(launchAppPackageField, launchAppOn);
         toggleField(launchAppShortcutField, launchAppOn);
         const shortcutSelected = launchAppOn && Boolean(String(launchShortcutSelect?.value || "").trim());
@@ -848,6 +865,7 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
                 String(searchUrlInput?.value || "").trim() ? "custom" : DEFAULT_WIDGET_SEARCH_ENGINE
             ),
             searchUrl: String(searchUrlInput?.value || "").trim(),
+            searchEnterKeyHint: normalizeWidgetSearchEnterKeyHint(searchEnterKeyHintSelect?.value),
             openLinkTarget: (() => {
                 const v = String(openLinkTargetSelect?.value || defaultOpenLinkTargetForHref(hrefInput?.value)).toLowerCase();
                 if (v === "native-window" || v === "native" || v === "window") return "native-window";
