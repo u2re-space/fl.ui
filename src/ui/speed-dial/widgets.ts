@@ -7,6 +7,7 @@
  */
 
 import {
+    canUseNativeOpenUri,
     defaultWidgetSpan,
     getItemSpan,
     getSpeedDialMeta,
@@ -29,6 +30,7 @@ import {
 } from "./layout";
 import { isTilesLocked } from "./tiles-lock";
 import { getSpeedDialViewOpener } from "./view-opener";
+import { getLauncherBridgeForSpeedDial } from "./action-registry";
 import { closeDialogWithMotion, startDialogEnter } from "fl-ui/containers/motion";
 import { registerModalDialogBack } from "fl-ui/containers/modal/modal-back";
 
@@ -348,6 +350,53 @@ export const formatWidgetClock = (
     return { time, date };
 };
 
+const openSearchHrefInBrowser = (href: string): boolean => {
+    if (typeof window === "undefined") return false;
+    try {
+        const opened = window.open(href, "_blank");
+        if (opened) {
+            try {
+                opened.opener = null;
+            } catch {
+                /* ignore */
+            }
+            return true;
+        }
+    } catch {
+        /* popup blocked */
+    }
+    /* WHY: popup-blocked browser/PWA still has to reach results instead of silently doing nothing. */
+    try {
+        window.location.assign(href);
+        return true;
+    } catch {
+        return false;
+    }
+};
+
+const openWidgetSearchHref = (href: string): void => {
+    if (canUseNativeOpenUri()) {
+        void (async () => {
+            try {
+                const bridge = await getLauncherBridgeForSpeedDial();
+                if (bridge?.launcherOpenUri) {
+                    /* WHY: Capacitor WebView window.open(_blank) is a no-op — open the browser natively. */
+                    const opened = await bridge.launcherOpenUri(href, {
+                        chooser: false,
+                        title: "Search"
+                    });
+                    if (opened) return;
+                }
+            } catch {
+                /* fall through to browser navigation */
+            }
+            openSearchHrefInBrowser(href);
+        })();
+        return;
+    }
+    openSearchHrefInBrowser(href);
+};
+
 export const runWidgetSearch = (
     query: string,
     template?: string,
@@ -362,16 +411,7 @@ export const runWidgetSearch = (
     const href = raw.includes("%s")
         ? raw.replace("%s", encodeURIComponent(q))
         : `${raw}${raw.includes("?") ? "&" : "?"}q=${encodeURIComponent(q)}`;
-    try {
-        const cap = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
-        if (typeof cap?.isNativePlatform === "function" && cap.isNativePlatform()) {
-            window.open(href, "_blank");
-            return;
-        }
-    } catch {
-        /* ignore */
-    }
-    window.open(href, "_blank", "noopener,noreferrer");
+    openWidgetSearchHref(href);
 };
 
 const WIDGET_RESIZE_ANCHORS = ["nw", "ne", "sw", "se"] as const;
@@ -546,15 +586,25 @@ export const createSearchWidgetNode = (item?: SpeedDialItem): HTMLElement => {
         ev.stopPropagation();
     });
     input.addEventListener("focus", applyEnterKeyHint);
-    el.addEventListener("submit", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
+    const submitSearch = (): void => {
         const meta = getSpeedDialMeta(item?.id);
         runWidgetSearch(
             input.value,
             String(meta?.searchUrl || ""),
             String(meta?.searchEngine || "")
         );
+    };
+    input.addEventListener("keydown", (ev) => {
+        if (ev.key !== "Enter" || ev.isComposing) return;
+        /* WHY: Capacitor/mobile IME search actions can deliver Enter without implicit form submission. */
+        ev.preventDefault();
+        ev.stopPropagation();
+        submitSearch();
+    });
+    el.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        submitSearch();
     });
     /* WHY: only the field eats the pointer — the tile must stay draggable. */
     el.append(input);

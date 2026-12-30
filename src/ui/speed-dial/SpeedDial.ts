@@ -1238,6 +1238,9 @@ const attachItemNode = (item: SpeedDialItem, el?: HTMLElement | null, interactiv
         if (!el.dataset.itemActionBound) {
             el.dataset.itemActionBound = "1";
             el.addEventListener("click", (ev)=>{
+                const target = ev?.target as Element | null;
+                /* WHY: search field owns its clicks (focus/caret) and must not be swallowed by tile open. */
+                if (target?.closest?.(".sd-widget__search")) return;
                 ev?.preventDefault?.();
                 ev?.stopPropagation?.();
                 const interactionState = String((el as HTMLElement)?.dataset?.interactionState || "");
@@ -1247,6 +1250,8 @@ const attachItemNode = (item: SpeedDialItem, el?: HTMLElement | null, interactiv
                 }
             });
             el.addEventListener("dblclick", (ev)=>{
+                const target = ev?.target as Element | null;
+                if (target?.closest?.(".sd-widget__search")) return;
                 ev?.preventDefault?.();
                 ev?.stopPropagation?.();
                 openItemEditor(item);
