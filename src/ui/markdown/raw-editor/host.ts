@@ -22,10 +22,21 @@ import { attachCodeHighlight, languageFromFilename } from "../highlight";
 import { createKeyboardScrollGuard, type KeyboardScrollGuard } from "../keyboard-scroll-guard";
 import { yieldToMain } from "../yield-main";
 import { rawEditorShadowCss } from "./styles";
+import { clampZoom, createPinchZoom, readStoredZoom, storeZoom, type PinchZoomHandle } from "../pinch-zoom";
+import {
+    LINE_ENDINGS,
+    detectLineEnding,
+    normalizeLineEnding,
+    normalizeToLf,
+    type LineEnding
+} from "../line-endings";
 
 const RAW_HIGHLIGHT_MAX_CHARS = 48_000;
 const RAW_ENCODING_LS_KEY = "cwsp:text-encoding";
 const RAW_INPUT_MODE_LS_KEY = "cwsp:input-mode";
+const RAW_ZOOM_LS_KEY = "cwsp:text-zoom";
+const RAW_ZOOM_MIN = 0.55;
+const RAW_ZOOM_MAX = 2.5;
 const VALID_RAW_INPUT_MODES = new Set([
     "none",
     "text",
@@ -115,9 +126,13 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     #paintGen = 0;
     #scrollGuard: KeyboardScrollGuard | null = null;
     #encodingSelect: HTMLSelectElement | null = null;
+    #eolSelect: HTMLSelectElement | null = null;
     #inputModeSelect: HTMLSelectElement | null = null;
     #encoding: HexTextEncoding = defaultRawEncoding();
+    #eol: LineEnding = "lf";
     #inputMode: string = defaultRawInputMode();
+    #zoom = readStoredZoom(RAW_ZOOM_LS_KEY, 1, RAW_ZOOM_MIN, RAW_ZOOM_MAX);
+    #pinchZoom: PinchZoomHandle | null = null;
     #inlineBoundCode: HTMLElement | null = null;
     #unsubInline: (() => void) | null = null;
     #inlineTouch: { pointerId: number; startX: number; startY: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
@@ -175,6 +190,57 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         if (!target) return;
         this.setEncoding(target.value, true);
     };
+
+    get eol(): LineEnding {
+        return this.#eol;
+    }
+
+    set eol(raw: LineEnding) {
+        this.setLineEnding(raw, true);
+    }
+
+    setLineEnding(raw: string, emit = false): void {
+        const next = normalizeLineEnding(raw, this.#eol);
+        const changed = next !== this.#eol;
+        this.#eol = next;
+        this.setAttribute("data-eol", next);
+        if (this.#eolSelect) this.#eolSelect.value = next;
+        if (emit && changed) {
+            try {
+                this.dispatchEvent(
+                    new CustomEvent("cwsp-raw-eol-change", {
+                        detail: { eol: next },
+                        bubbles: true,
+                        composed: true
+                    })
+                );
+            } catch {
+                /* ignore */
+            }
+        }
+    }
+
+    #onEolChange = (e: Event): void => {
+        const target = e.currentTarget as HTMLSelectElement | null;
+        if (!target) return;
+        this.setLineEnding(target.value, true);
+    };
+
+    get zoom(): number {
+        return this.#zoom;
+    }
+
+    set zoom(raw: number) {
+        this.#setZoom(raw, true);
+    }
+
+    #setZoom(raw: number, persist: boolean): void {
+        const next = clampZoom(raw, this.#zoom, RAW_ZOOM_MIN, RAW_ZOOM_MAX);
+        if (next === this.#zoom && !persist) return;
+        this.#zoom = next;
+        this.style.setProperty("--raw-zoom", String(next));
+        if (persist) storeZoom(RAW_ZOOM_LS_KEY, next);
+    }
 
     get rawInputMode(): string {
         return this.#inputMode;
@@ -239,11 +305,14 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         const t = this.#code?.textContent ?? "";
         /* WHY: do not #ensureTree here — flush would mint an empty code node. */
         /* WHY: one trailing LF is the HTML swallow pad, not a user blank line. */
-        return t.endsWith("\n") ? t.slice(0, -1) : t;
+        const raw = t.endsWith("\n") ? t.slice(0, -1) : t;
+        return raw.includes("\r") ? normalizeToLf(raw) : raw;
     }
 
     set value(next: string) {
-        this.#srcText = String(next ?? "");
+        const raw = String(next ?? "");
+        if (raw.includes("\r")) this.setLineEnding(detectLineEnding(raw, this.#eol), false);
+        this.#srcText = normalizeToLf(raw);
         this.#srcBytes = null;
         this.#srcTextCache = null;
         this.#dirty = false;
@@ -722,6 +791,7 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     }
 
     insertTextAtSelection(text: string): boolean {
+        const normalized = normalizeToLf(String(text ?? ""));
         const code = this.#ensureTree();
         const root = this.shadowRoot as (ShadowRoot & { getSelection?: () => Selection | null }) | null;
         const sel = root?.getSelection?.() ?? document.getSelection();
@@ -734,7 +804,7 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         if (!inside) this.#placeCaretBeforeTrailingPad();
         let ok = false;
         try {
-            ok = document.execCommand("insertText", false, text);
+            ok = document.execCommand("insertText", false, normalized);
         } catch {
             ok = false;
         }
@@ -742,7 +812,7 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             const range = this.#selectedCodeRange() ?? this.#rangeForOffsets(this.value.length, this.value.length);
             if (!range) return false;
             range.deleteContents();
-            const node = document.createTextNode(text);
+            const node = document.createTextNode(normalized);
             range.insertNode(node);
             range.setStartAfter(node);
             range.collapse(true);
@@ -1618,6 +1688,9 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         if (!this.#code || !shadow.contains(this.#code)) {
             this.#scrollGuard?.unbind();
             this.#scrollGuard = null;
+            this.#pinchZoom?.destroy();
+            this.#pinchZoom = null;
+            this.style.setProperty("--raw-zoom", String(this.#zoom));
             const native = isNativeCapacitorHost();
             this.toggleAttribute("data-capacitor", native);
             const style = document.createElement("style");
@@ -1654,6 +1727,22 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             select.value = this.#encoding;
             select.addEventListener("change", this.#onEncodingChange);
             label.append(select);
+
+            const eolLabel = document.createElement("label");
+            eolLabel.textContent = "EOL ";
+            const eolSelect = document.createElement("select");
+            eolSelect.setAttribute("data-raw-eol", "");
+            eolSelect.setAttribute("aria-label", "Line endings");
+            for (const [value, text] of LINE_ENDINGS) {
+                const opt = document.createElement("option");
+                opt.value = value;
+                opt.textContent = text;
+                eolSelect.append(opt);
+            }
+            eolSelect.value = this.#eol;
+            eolSelect.addEventListener("change", this.#onEolChange);
+            eolLabel.append(eolSelect);
+            this.#eolSelect = eolSelect;
 
             const inputLabel = document.createElement("label");
             inputLabel.textContent = "Input ";
@@ -1726,6 +1815,7 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             };
             bar.append(
                 label,
+                eolLabel,
                 inputLabel,
                 undoBtn,
                 redoBtn,
@@ -1742,7 +1832,18 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             this.#code = code;
             this.#encodingSelect = select;
             this.setEncoding(this.#encoding, false);
+            this.setLineEnding(this.#eol, false);
             this.#applyInputMode();
+            const pinch = createPinchZoom({
+                min: RAW_ZOOM_MIN,
+                max: RAW_ZOOM_MAX,
+                getScale: () => this.#zoom,
+                setScale: (scale) => this.#setZoom(scale, false),
+                onStart: () => this.#cancelInlineTouch(),
+                onEnd: () => storeZoom(RAW_ZOOM_LS_KEY, this.#zoom)
+            });
+            pinch.attach(scroll);
+            this.#pinchZoom = pinch;
             this.#bindHistoryKeys();
             this.#bindSelectionSync();
             this.#syncBarButtons();

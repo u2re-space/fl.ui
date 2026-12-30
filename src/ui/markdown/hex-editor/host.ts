@@ -31,6 +31,14 @@ import {
     type HexTextEncoding
 } from "./hex";
 import { deleteHexDigits, insertZeroByteHex, overwriteHexDigits } from "./hex-edit";
+import {
+    HEX_VALUE_FORMAT_GROUPS,
+    HEX_VALUE_FORMAT_LABELS,
+    copyBytesAsHexValue,
+    parseBytesAsHexValue,
+    type HexValueFormat
+} from "./hex-values";
+import { clampZoom, createPinchZoom, readStoredZoom, storeZoom, type PinchZoomHandle } from "../pinch-zoom";
 import { hexEditorShadowCss } from "./styles";
 
 export const HEX_EDITOR_TAG = "cw-hex-editor";
@@ -57,6 +65,7 @@ type HexDrag = {
     anchorDigit: number;
     anchorByte: number;
     moved: boolean;
+    menuOnly: boolean;
     timer: ReturnType<typeof setTimeout> | null;
 };
 
@@ -72,8 +81,21 @@ type HexHistoryEntry = {
 
 const HEX_HISTORY_LIMIT = 100;
 
+type HexSelectedBytes = {
+    chunk: HexChunk;
+    a: number;
+    b: number;
+    startByte: number;
+    endByte: number;
+    bytes: Uint8Array;
+};
+
 const HEX_COLUMNS_LS_KEY = "cwsp:hex-columns";
 const HEX_ENCODING_LS_KEY = "cwsp:hex-encoding";
+const HEX_KEYPAD_LS_KEY = "cwsp:hex-keypad";
+const HEX_ZOOM_LS_KEY = "cwsp:hex-zoom";
+const HEX_ZOOM_MIN = 0.55;
+const HEX_ZOOM_MAX = 2.5;
 
 const isCompactHexViewport = (): boolean => {
     try {
@@ -104,6 +126,23 @@ const shouldShowHexKeypad = (): boolean => {
         return typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
     } catch {
         return false;
+    }
+};
+const defaultHexKeypad = (): boolean => {
+    try {
+        const raw = globalThis.localStorage?.getItem?.(HEX_KEYPAD_LS_KEY);
+        if (raw === "on") return true;
+        if (raw === "off") return false;
+    } catch {
+        /* private mode */
+    }
+    return shouldShowHexKeypad();
+};
+const storeHexKeypad = (on: boolean): void => {
+    try {
+        globalThis.localStorage?.setItem?.(HEX_KEYPAD_LS_KEY, on ? "on" : "off");
+    } catch {
+        /* private mode */
     }
 };
 const defaultHexColumns = (): number => {
@@ -140,6 +179,9 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     #undoStack: HexHistoryEntry[] = [];
     #redoStack: HexHistoryEntry[] = [];
     #keypadToggleBtn: HTMLButtonElement | null = null;
+    #contextMenu: HTMLDivElement | null = null;
+    #contextMenuPanel: "main" | "copy" | "paste" = "main";
+    #contextMenuAnchor = { x: 0, y: 0 };
     #keypadEl: HTMLDivElement | null = null;
     #keypadHelpEl: HTMLDivElement | null = null;
     #selectKeyBtn: HTMLButtonElement | null = null;
@@ -162,6 +204,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     #latin1HighlightChunk: HexChunk | null = null;
     #latin1HighlightKey = "";
     #drag: HexDrag | null = null;
+    #lastPointerType = "mouse";
     #syncingScroll = false;
     #srcBytes = new Uint8Array(0);
     #paintedOriginEnd = 0;
@@ -171,6 +214,8 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     #scrollGuard: KeyboardScrollGuard | null = null;
     #columns = defaultHexColumns();
     #encoding: HexTextEncoding = defaultHexEncoding();
+    #zoom = readStoredZoom(HEX_ZOOM_LS_KEY, 1, HEX_ZOOM_MIN, HEX_ZOOM_MAX);
+    #pinchZoom: PinchZoomHandle | null = null;
     #addrDigits = 6;
     #addressRefreshRaf = 0;
     #pendingScrollRestore: { top: number; left: number } | null = null;
@@ -209,6 +254,22 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             this.#syncPanelsFromHex();
         }
         this.#scheduleScrollSyncUpdate();
+    }
+
+    get zoom(): number {
+        return this.#zoom;
+    }
+
+    set zoom(raw: number) {
+        this.#setZoom(raw, true);
+    }
+
+    #setZoom(raw: number, persist: boolean): void {
+        const next = clampZoom(raw, this.#zoom, HEX_ZOOM_MIN, HEX_ZOOM_MAX);
+        if (next === this.#zoom && !persist) return;
+        this.#zoom = next;
+        this.style.setProperty("--hex-zoom", String(next));
+        if (persist) storeZoom(HEX_ZOOM_LS_KEY, next);
     }
 
     get encoding(): HexTextEncoding {
@@ -407,6 +468,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     disconnectedCallback(): void {
         this.#paintGen += 1;
         this.#cancelDrag();
+        this.#closeContextMenu();
         this.#scrollGuard?.unbind();
         if (this.#addressRefreshRaf) {
             cancelAnimationFrame(this.#addressRefreshRaf);
@@ -1000,20 +1062,52 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             this.#moveCursorKey(key, e.shiftKey, mod);
             return;
         }
+        if (key === "ContextMenu" || (key === "F10" && e.shiftKey)) {
+            e.preventDefault();
+            const chunk = this.#activeChunkForInput();
+            if (!chunk) return;
+            const byteIndex = Math.min(Math.max(0, chunk.byteCount - 1), this.#focusDigit >> 1);
+            const cell = chunk.cells[byteIndex];
+            const rect = cell?.getBoundingClientRect();
+            this.#openContextMenuAt(
+                rect ? rect.left + rect.width / 2 : 16,
+                rect ? rect.top + rect.height / 2 : 16,
+                { chunk, byteIndex, digit: this.#focusDigit }
+            );
+            return;
+        }
         if (key === "Escape") {
             e.preventDefault();
+            if (this.#contextMenu && !this.#contextMenu.hidden) {
+                this.#closeContextMenu();
+                return;
+            }
             const chunk = this.#activeChunkForInput();
             if (chunk) this.#setSelection(chunk, this.#focusDigit, this.#focusDigit);
         }
     };
 
-    #copyTextToClipboard(text: string): void {
+    #emitNotice(message: string): void {
+        try {
+            this.dispatchEvent(
+                new CustomEvent("cwsp-hex-notice", {
+                    detail: { message },
+                    bubbles: true,
+                    composed: true
+                })
+            );
+        } catch {
+            /* notice optional */
+        }
+    }
+
+    #copyTextToClipboard(text: string, message?: string): void {
         if (!text) return;
         const ev = new CustomEvent("cwsp-hex-copy", {
             bubbles: true,
             composed: true,
             cancelable: true,
-            detail: { text }
+            detail: { text, message }
         });
         if (!this.dispatchEvent(ev)) return;
         try {
@@ -1158,6 +1252,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             this.#keypadHelpOpen = false;
             if (this.#selectMode) this.#setSelectMode(false);
         }
+        storeHexKeypad(open);
         this.#syncKeypadState();
     };
 
@@ -1315,13 +1410,10 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     }
 
     #onPointerDown = (e: PointerEvent): void => {
-        if (!e.isPrimary) return;
+        this.#lastPointerType = e.pointerType || "mouse";
+        if (!e.isPrimary || e.button !== 0) return;
         const hit = this.#cellHit(e);
         if (!hit) return;
-        if (!this.hasAttribute("data-keypad") && shouldShowHexKeypad()) {
-            this.setAttribute("data-keypad", "on");
-            this.#syncKeypadState();
-        }
         this.#cancelDrag();
         if (e.pointerType === "mouse" || e.pointerType === "pen") {
             e.preventDefault();
@@ -1337,6 +1429,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
                     anchorDigit: current * 2,
                     anchorByte: current,
                     moved: true,
+                    menuOnly: false,
                     timer: null
                 };
                 if (this.#selectMode && this.#selChunk === hit.chunk) {
@@ -1355,6 +1448,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
                     anchorDigit: hit.digit,
                     anchorByte: hit.byteIndex,
                     moved: false,
+                    menuOnly: false,
                     timer: null
                 };
             }
@@ -1365,6 +1459,13 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             }
             return;
         }
+        const activeSel = this.#selChunk === hit.chunk ? this.#selectionDigits(hit.chunk) : null;
+        const insideSelection = Boolean(
+            activeSel &&
+                activeSel.a !== activeSel.b &&
+                hit.byteIndex * 2 >= Math.min(activeSel.a, activeSel.b) &&
+                hit.byteIndex * 2 < Math.max(activeSel.a, activeSel.b)
+        );
         const state: HexDrag = {
             chunk: hit.chunk,
             pointerId: e.pointerId,
@@ -1374,14 +1475,22 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             anchorDigit: hit.digit,
             anchorByte: hit.byteIndex,
             moved: false,
+            menuOnly: insideSelection,
             timer: null
         };
         this.#drag = state;
         state.timer = setTimeout(() => {
             if (this.#drag !== state || state.mode !== "touch-pending") return;
+            state.timer = null;
+            if (state.menuOnly) {
+                const x = state.startX;
+                const y = state.startY;
+                this.#cancelDrag();
+                this.#openContextMenuAt(x, y);
+                return;
+            }
             state.mode = "touch-selecting";
             state.moved = true;
-            state.timer = null;
             this.#focusHost();
             this.#selectByteRange(state.chunk, state.anchorByte, state.anchorByte);
             document.addEventListener("touchmove", this.#touchMoveGuard, { passive: false });
@@ -1390,7 +1499,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             } catch {
                 /* capture optional */
             }
-        }, 420);
+        }, 380);
     };
 
     #onPointerMove = (e: PointerEvent): void => {
@@ -1433,9 +1542,274 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         if (this.#drag?.pointerId === e.pointerId) this.#cancelDrag();
     };
 
+    #selectedBytes(): HexSelectedBytes | null {
+        const chunk = this.#selChunk && this.#chunks.includes(this.#selChunk) ? this.#selChunk : null;
+        if (!chunk) return null;
+        const { a, b } = this.#selectionDigits(chunk);
+        if (a === b) return null;
+        const startByte = Math.floor(a / 2);
+        const endByte = Math.min(chunk.byteCount, Math.ceil(b / 2));
+        if (endByte <= startByte) return null;
+        const bytes = bytesFromHex(chunk.digits.slice(startByte * 2, endByte * 2));
+        return { chunk, a, b, startByte, endByte, bytes };
+    }
+
+    #selectByteAtHit(hit: { chunk: HexChunk; byteIndex: number; digit: number }): void {
+        const byteStart = hit.byteIndex * 2;
+        const byteEnd = Math.min(byteStart + 2, hit.chunk.digits.length);
+        const current = this.#selChunk === hit.chunk ? this.#selectionDigits(hit.chunk) : null;
+        if (current && current.a !== current.b && byteStart >= current.a && byteEnd <= current.b) return;
+        this.#setSelection(hit.chunk, byteStart, byteEnd);
+    }
+
+    #closeContextMenu(): void {
+        const menu = this.#contextMenu;
+        if (menu) {
+            menu.hidden = true;
+            menu.replaceChildren();
+        }
+        this.#contextMenuPanel = "main";
+        document.removeEventListener("pointerdown", this.#onMenuDocPointerDown, true);
+        document.removeEventListener("keydown", this.#onMenuDocKeyDown, true);
+    }
+
+    #onMenuDocPointerDown = (e: PointerEvent): void => {
+        const menu = this.#contextMenu;
+        if (!menu || menu.hidden) return;
+        if (e.composedPath().includes(menu)) return;
+        this.#closeContextMenu();
+    };
+
+    #onMenuDocKeyDown = (e: KeyboardEvent): void => {
+        if (e.key !== "Escape") return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.#closeContextMenu();
+        this.#focusHost();
+    };
+
+    #positionContextMenu(): void {
+        const menu = this.#contextMenu;
+        const wrap = menu?.parentElement;
+        if (!menu || !wrap) return;
+        const wr = wrap.getBoundingClientRect();
+        const mw = menu.offsetWidth;
+        const mh = menu.offsetHeight;
+        const maxLeft = Math.max(4, wrap.clientWidth - mw - 4);
+        const maxTop = Math.max(4, wrap.clientHeight - mh - 4);
+        let left = Math.round(this.#contextMenuAnchor.x - wr.left);
+        let top = Math.round(this.#contextMenuAnchor.y - wr.top);
+        left = Math.max(4, Math.min(left, maxLeft));
+        top = Math.max(4, Math.min(top, maxTop));
+        menu.style.left = `${left}px`;
+        menu.style.top = `${top}px`;
+    }
+
+    #menuButton(label: string, action: string, opts?: { format?: HexValueFormat; disabled?: boolean; title?: string; back?: boolean }): HTMLButtonElement {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "cw-hex-editor__menu-item";
+        btn.setAttribute("role", opts?.back ? "menuitem" : "menuitem");
+        btn.dataset.hexMenuAction = action;
+        if (opts?.format) btn.dataset.hexFormat = opts.format;
+        btn.textContent = label;
+        if (opts?.title) btn.title = opts.title;
+        if (opts?.disabled) btn.disabled = true;
+        return btn;
+    }
+
+    #renderContextMenu(panel: "main" | "copy" | "paste"): void {
+        const menu = this.#contextMenu;
+        if (!menu) return;
+        this.#contextMenuPanel = panel;
+        menu.replaceChildren();
+        const selected = this.#selectedBytes();
+        if (panel === "main") {
+            const copyBtn = this.#menuButton("Copy as…", "panel-copy", { disabled: !selected });
+            const pasteBtn = this.#menuButton("Paste as…", "panel-paste");
+            const sep = document.createElement("div");
+            sep.className = "cw-hex-editor__menu-sep";
+            sep.setAttribute("role", "separator");
+            const eraseBtn = this.#menuButton("Erase", "erase", { disabled: !selected });
+            menu.append(copyBtn, pasteBtn, sep, eraseBtn);
+            return;
+        }
+        const header = document.createElement("div");
+        header.className = "cw-hex-editor__menu-head";
+        const back = this.#menuButton("←", "back", { back: true, title: "Back" });
+        back.classList.add("cw-hex-editor__menu-back");
+        const title = document.createElement("span");
+        title.className = "cw-hex-editor__menu-title";
+        title.textContent = panel === "copy" ? "Copy as" : "Paste as";
+        header.append(back, title);
+        menu.append(header);
+        for (const group of HEX_VALUE_FORMAT_GROUPS) {
+            const label = document.createElement("div");
+            label.className = "cw-hex-editor__menu-label";
+            label.textContent = group.label;
+            menu.append(label);
+            for (const item of group.items) {
+                const tooShort = panel === "copy" && item.bytes != null && Boolean(selected) && selected!.bytes.length < item.bytes;
+                const disabled = panel === "copy" && (!selected || tooShort);
+                const btn = this.#menuButton(item.label, "format", {
+                    format: item.id,
+                    disabled,
+                    title: tooShort ? `Select at least ${item.bytes} bytes` : undefined
+                });
+                menu.append(btn);
+            }
+        }
+    }
+
+    #openContextMenuAt(clientX: number, clientY: number, hit?: { chunk: HexChunk; byteIndex: number; digit: number } | null): void {
+        this.#ensureTree();
+        if (hit) this.#selectByteAtHit(hit);
+        this.#contextMenuAnchor = { x: clientX, y: clientY };
+        this.#renderContextMenu("main");
+        const menu = this.#contextMenu;
+        if (!menu) return;
+        menu.hidden = false;
+        this.#positionContextMenu();
+        document.addEventListener("pointerdown", this.#onMenuDocPointerDown, true);
+        document.addEventListener("keydown", this.#onMenuDocKeyDown, true);
+    }
+
+    #copyBytesAs(format: HexValueFormat): void {
+        const selected = this.#selectedBytes();
+        if (!selected) {
+            this.#emitNotice("Select bytes first");
+            return;
+        }
+        const result = copyBytesAsHexValue(selected.bytes, format);
+        if (!result.ok) {
+            this.#emitNotice(result.error);
+            return;
+        }
+        this.#copyTextToClipboard(result.value, `Copied as ${HEX_VALUE_FORMAT_LABELS[format]}`);
+    }
+
+    #replaceBytesAtSelection(bytes: Uint8Array): boolean {
+        const chunk = this.#activeChunkForInput();
+        if (!chunk) return false;
+        const len = chunk.digits.length;
+        const { a, b } = this.#selectionDigits(chunk);
+        let start: number;
+        let end: number;
+        if (a === b) {
+            start = a >= len ? len : (a & 1 ? a + 1 : a);
+            end = start;
+        } else {
+            start = Math.floor(a / 2) * 2;
+            end = Math.min(len, Math.ceil(b / 2) * 2);
+        }
+        const hex = bytesToCompactHex(bytes).toUpperCase();
+        const digits = `${chunk.digits.slice(0, start)}${hex}${chunk.digits.slice(end)}`;
+        const caret = Math.min(digits.length, start + hex.length);
+        this.#commitEdit(chunk, { digits, caretDigit: caret }, true);
+        return true;
+    }
+
+    #pasteBytesAs(format: HexValueFormat, text: string): void {
+        const parsed = parseBytesAsHexValue(text, format);
+        if (!parsed.ok) {
+            this.#emitNotice(parsed.error);
+            return;
+        }
+        if (!parsed.bytes.length) {
+            this.#emitNotice("Clipboard is empty");
+            return;
+        }
+        if (this.#replaceBytesAtSelection(parsed.bytes)) {
+            this.#focusHost();
+        }
+    }
+
+    #pasteBytesAsFromClipboard(format: HexValueFormat): void {
+        const detail = {
+            textOnly: true,
+            message: `Pasted as ${HEX_VALUE_FORMAT_LABELS[format]}`,
+            apply: (text: string): void => {
+                this.#pasteBytesAs(format, text);
+            }
+        };
+        const ev = new CustomEvent("cwsp-hex-paste", {
+            bubbles: true,
+            composed: true,
+            cancelable: true,
+            detail
+        });
+        if (!this.dispatchEvent(ev)) return;
+        try {
+            void navigator.clipboard
+                ?.readText?.()
+                ?.then((text) => {
+                    if (text) detail.apply(text);
+                })
+                ?.catch?.(() => undefined);
+        } catch {
+            /* clipboard unavailable */
+        }
+    }
+
+    #eraseSelection(): void {
+        const chunk = this.#activeChunkForInput();
+        if (!chunk) return;
+        const { a, b } = this.#selectionDigits(chunk);
+        if (a === b) {
+            this.#emitNotice("Select bytes first");
+            return;
+        }
+        this.#applyDeleteBase(chunk, chunk.digits, a, b, true, true);
+        this.#focusHost();
+    }
+
+    #onContextMenuClick = (e: MouseEvent): void => {
+        const target = e.target;
+        if (!(target instanceof Element)) return;
+        const btn = target.closest("[data-hex-menu-action]") as HTMLButtonElement | null;
+        if (!btn || !this.#contextMenu?.contains(btn) || btn.disabled) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const action = btn.dataset.hexMenuAction || "";
+        if (action === "panel-copy" || action === "panel-paste") {
+            this.#renderContextMenu(action === "panel-copy" ? "copy" : "paste");
+            this.#positionContextMenu();
+            return;
+        }
+        if (action === "back") {
+            this.#renderContextMenu("main");
+            this.#positionContextMenu();
+            return;
+        }
+        if (action === "erase") {
+            this.#closeContextMenu();
+            this.#eraseSelection();
+            return;
+        }
+        if (action === "format") {
+            const format = btn.dataset.hexFormat as HexValueFormat | undefined;
+            const panel = this.#contextMenuPanel;
+            this.#closeContextMenu();
+            if (!format) return;
+            if (panel === "copy") this.#copyBytesAs(format);
+            else this.#pasteBytesAsFromClipboard(format);
+        }
+    };
+
     #onContextMenu = (e: Event): void => {
         const target = e.target;
-        if (target instanceof Element && target.closest(".cw-hex-editor__grid")) e.preventDefault();
+        if (!(target instanceof Element) || !target.closest(".cw-hex-editor__grid")) return;
+        e.preventDefault();
+        const menu = this.#contextMenu;
+        if (menu && !menu.hidden) return;
+        /* WHY: Android WebView fires contextmenu during a held touch; our own long-press gesture
+         * handles selection vs menu, so native contextmenu must not cancel/reset the selection. */
+        if (this.#lastPointerType === "touch") return;
+        this.#cancelDrag();
+        const existing = this.#selectedBytes();
+        const me = e as MouseEvent;
+        const hit = this.#cellHit(me);
+        this.#openContextMenuAt(me.clientX, me.clientY, existing ? null : hit);
     };
 
     #renderHeadColumns(): void {
@@ -1525,6 +1899,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     }
 
     #onHexScroll = (): void => {
+        if (this.#contextMenu && !this.#contextMenu.hidden) this.#closeContextMenu();
         this.#syncPanelsFromHex();
     };
 
@@ -1607,6 +1982,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
 
     #clearChunks(): void {
         this.#cancelDrag();
+        this.#closeContextMenu();
         for (const chunk of this.#chunks) {
             chunk.wrap.remove();
             chunk.latin1El?.remove();
@@ -1708,7 +2084,10 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         if (!this.#scroll || !shadow.contains(this.#scroll)) {
             this.#scrollGuard?.unbind();
             this.#scrollGuard = null;
+            this.#pinchZoom?.destroy();
+            this.#pinchZoom = null;
             this.style.setProperty("--hex-cols", String(this.#columns));
+            this.style.setProperty("--hex-zoom", String(this.#zoom));
             const style = document.createElement("style");
             style.textContent = hexEditorShadowCss();
 
@@ -1912,6 +2291,14 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             keypadDock.addEventListener("click", this.#onKeypadClick);
 
             keypadDock.append(helpEl, keypad);
+
+            const contextMenu = document.createElement("div");
+            contextMenu.className = "cw-hex-editor__context-menu";
+            contextMenu.setAttribute("role", "menu");
+            contextMenu.hidden = true;
+            contextMenu.addEventListener("pointerdown", (e) => e.stopPropagation());
+            contextMenu.addEventListener("contextmenu", (e) => e.preventDefault());
+            contextMenu.addEventListener("click", this.#onContextMenuClick);
             const primaryGroup = document.createElement("div");
             primaryGroup.className = "cw-hex-editor__bar-group cw-hex-editor__bar-primary";
             primaryGroup.append(colsLabel, encLabel);
@@ -1922,7 +2309,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             displayGroup.className = "cw-hex-editor__bar-group cw-hex-editor__bar-toggles";
             displayGroup.append(toggle, keypadToggle);
             bar.append(primaryGroup, historyGroup, displayGroup);
-            wrap.append(head, scroll, latin1, bar, keypadDock);
+            wrap.append(head, scroll, latin1, bar, keypadDock, contextMenu);
             shadow.replaceChildren(style, wrap);
 
             this.#headColsInner = headColsInner;
@@ -1938,6 +2325,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             this.#columnsSelect = colsSelect;
             this.#encodingSelect = encSelect;
             this.#keypadEl = keypadDock;
+            this.#contextMenu = contextMenu;
             this.#keypadHelpEl = helpEl;
             this.#selectKeyBtn = selectKeyRef;
             this.#helpKeyBtn = helpKeyRef;
@@ -1945,8 +2333,19 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             this.#chunkByEl = new WeakMap();
             this.#selChunk = null;
             if (isWideHexViewport()) this.setAttribute("data-latin1", "");
-            if (shouldShowHexKeypad()) this.setAttribute("data-keypad", "on");
+            if (defaultHexKeypad()) this.setAttribute("data-keypad", "on");
             else this.removeAttribute("data-keypad");
+            const pinch = createPinchZoom({
+                min: HEX_ZOOM_MIN,
+                max: HEX_ZOOM_MAX,
+                getScale: () => this.#zoom,
+                setScale: (scale) => this.#setZoom(scale, false),
+                onStart: () => this.#cancelDrag(),
+                onEnd: () => storeZoom(HEX_ZOOM_LS_KEY, this.#zoom)
+            });
+            pinch.attach(scroll);
+            pinch.attach(latin1);
+            this.#pinchZoom = pinch;
             if (!this.hasAttribute("tabindex")) this.setAttribute("tabindex", "-1");
             this.style.setProperty("--addr-chars", String(Math.max(6, this.#addrDigits)));
             this.#syncControls();

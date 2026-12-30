@@ -42,3 +42,12 @@ export {
     type HexTextEncoding
 } from "./hex";
 export { HEX_EDITOR_SHADOW_CSS, hexEditorShadowCss } from "./styles";
+export {
+    HEX_VALUE_FORMAT_GROUPS,
+    HEX_VALUE_FORMAT_LABELS,
+    copyBytesAsHexValue,
+    parseBytesAsHexValue,
+    type HexValueFormat,
+    type HexValueFormatGroup,
+    type HexValueFormatSpec,
+} from "./hex-values";

@@ -12,3 +12,13 @@ export {
     RAW_EDITOR_SHADOW_CSS,
     rawEditorShadowCss,
 } from "./styles";
+export {
+    LINE_ENDINGS,
+    applyLineEnding,
+    detectLineEnding,
+    detectLineEndingFromBytes,
+    normalizeLineEnding,
+    normalizeToLf,
+    type LineEnding,
+} from "../line-endings";
+export { createPinchZoom, readStoredZoom, storeZoom, clampZoom } from "../pinch-zoom";

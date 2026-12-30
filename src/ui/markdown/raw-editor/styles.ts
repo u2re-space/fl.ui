@@ -20,7 +20,9 @@ export const RAW_EDITOR_SHADOW_CSS = `
     background-color: var(--view-bg, transparent);
     color-scheme: inherit;
     font-family: var(--font-family-mono, "Fira Code", "Fira Mono", "JetBrains Mono", "Cascadia Mono", "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono", "Roboto Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace);
-    font-size: 0.8125rem;
+    --raw-base-font-size: 0.8125rem;
+    --raw-zoom: 1;
+    font-size: calc(var(--raw-base-font-size) * var(--raw-zoom, 1));
     line-height: 1.5;
     max-block-size: stretch !important;
     max-inline-size: stretch !important;
@@ -35,6 +37,7 @@ export const RAW_EDITOR_SHADOW_CSS = `
     content-visibility: auto;
 }
 .cw-raw-editor__scroll {
+    touch-action: pan-x pan-y;
     inset: 0;
     box-sizing: border-box;
     width: 100%;
@@ -60,6 +63,7 @@ export const RAW_EDITOR_SHADOW_CSS = `
 }
 
 .cw-raw-editor__pre {
+    touch-action: pan-x pan-y;
     position: relative;
     margin: 0;
     box-sizing: border-box;
@@ -87,6 +91,7 @@ export const RAW_EDITOR_SHADOW_CSS = `
 
 .cw-raw-editor__source,
 .cw-raw-editor__pre > code {
+    touch-action: pan-x pan-y;
     display: block !important;
     box-sizing: border-box;
     width: 100%;
@@ -362,7 +367,9 @@ export const RAW_EDITOR_CAPACITOR_CSS = `
     background-color: var(--view-bg, transparent);
     color-scheme: inherit;
     font-family: var(--font-family-mono, "Fira Code", "Fira Mono", "JetBrains Mono", "Cascadia Mono", "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono", "Roboto Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace);
-    font-size: 0.8125rem;
+    --raw-base-font-size: 0.8125rem;
+    --raw-zoom: 1;
+    font-size: calc(var(--raw-base-font-size) * var(--raw-zoom, 1));
     line-height: 1.5;
     z-index: 1;
     pointer-events: auto;
@@ -400,6 +407,7 @@ export const RAW_EDITOR_CAPACITOR_CSS = `
     scrollbar-color: var(--view-fg, light-dark(#1f2328, #e6edf3)) transparent;
 }
 .cw-raw-editor__pre {
+    touch-action: pan-x pan-y;
     position: relative;
     margin: 0;
     box-sizing: border-box;
