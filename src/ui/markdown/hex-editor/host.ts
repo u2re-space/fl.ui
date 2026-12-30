@@ -124,6 +124,11 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     #latin1Y: HTMLDivElement | null = null;
     #toggle: HTMLButtonElement | null = null;
     #keypadEl: HTMLDivElement | null = null;
+    #keypadHelpEl: HTMLDivElement | null = null;
+    #selectKeyBtn: HTMLButtonElement | null = null;
+    #helpKeyBtn: HTMLButtonElement | null = null;
+    #selectMode = false;
+    #keypadHelpOpen = false;
     #hostBound = false;
     #resize: ResizeObserver | null = null;
     #chunks: HexChunk[] = [];
@@ -696,6 +701,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.#selChunk = chunk;
         this.#anchorDigit = Math.max(0, Math.min(result.caretDigit, len));
         this.#focusDigit = this.#anchorDigit;
+        if (this.#selectMode) this.#setSelectMode(false);
         this.#syncHighlights();
         if (emit) this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
     }
@@ -878,7 +884,8 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         else if (key === "End") focus = mod ? len : Math.min(len, rowStart + rowDigits);
         else if (key === "PageUp") focus = Math.max(0, oldFocus - rowDigits * 10);
         else if (key === "PageDown") focus = Math.min(len, oldFocus + rowDigits * 10);
-        const anchor = shift ? (hadSelection ? this.#anchorDigit : oldFocus) : focus;
+        const extend = shift || this.#selectMode;
+        const anchor = extend ? (hadSelection ? this.#anchorDigit : oldFocus) : focus;
         this.#setSelection(chunk, anchor, focus);
         this.#ensureFocusVisible(chunk, focus);
     }
@@ -899,6 +906,96 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         else if (cr.right > sr.right) scroll.scrollLeft += cr.right - sr.right;
     }
 
+    #setSelectMode(on: boolean): void {
+        if (this.#selectMode === on) return;
+        this.#selectMode = on;
+        this.#syncKeypadState();
+        if (on) {
+            const chunk = this.#activeChunkForInput();
+            if (chunk) {
+                const len = chunk.digits.length;
+                const focus = Math.max(0, Math.min(this.#focusDigit, len));
+                this.#setSelection(chunk, focus, focus);
+            }
+        }
+    }
+
+    #syncKeypadState(): void {
+        this.toggleAttribute("data-select-mode", this.#selectMode);
+        if (this.#selectKeyBtn) this.#selectKeyBtn.setAttribute("aria-pressed", this.#selectMode ? "true" : "false");
+        if (this.#helpKeyBtn) this.#helpKeyBtn.setAttribute("aria-expanded", this.#keypadHelpOpen ? "true" : "false");
+        if (this.#keypadHelpEl) this.#keypadHelpEl.hidden = !this.#keypadHelpOpen;
+    }
+
+    #toggleSelectMode(): void {
+        const next = !this.#selectMode;
+        if (!next) {
+            const chunk = this.#activeChunkForInput();
+            if (chunk) {
+                const len = chunk.digits.length;
+                const focus = Math.max(0, Math.min(this.#focusDigit, len));
+                this.#setSelection(chunk, focus, focus);
+            }
+        }
+        this.#setSelectMode(next);
+    }
+
+    #toggleKeypadHelp(): void {
+        this.#keypadHelpOpen = !this.#keypadHelpOpen;
+        this.#syncKeypadState();
+    }
+
+    #confirmKeypad(): void {
+        if (this.#selectMode) this.#setSelectMode(false);
+        this.#keypadHelpOpen = false;
+        this.removeAttribute("data-keypad");
+        this.#syncKeypadState();
+        try {
+            HTMLElement.prototype.blur.call(this);
+        } catch {
+            /* blur optional */
+        }
+    }
+
+    #requestReplaceFromClipboard(): void {
+        const detail = {
+            mode: "replace",
+            apply: (text: string): void => {
+                this.replaceText(text);
+            }
+        };
+        const ev = new CustomEvent("cwsp-hex-paste", {
+            bubbles: true,
+            composed: true,
+            cancelable: true,
+            detail
+        });
+        if (!this.dispatchEvent(ev)) return;
+        try {
+            void navigator.clipboard
+                ?.readText?.()
+                ?.then((text) => {
+                    if (text) this.replaceText(text);
+                })
+                ?.catch?.(() => undefined);
+        } catch {
+            /* clipboard unavailable */
+        }
+    }
+
+    /** Replace selection (or whole active chunk when collapsed) with clipboard hex digits. */
+    replaceText(text: string): boolean {
+        this.#ensureTree();
+        const chunk = this.#activeChunkForInput();
+        if (!chunk) return false;
+        const digits = compactHexDigits(String(text ?? ""));
+        if (!digits) return false;
+        const { a, b } = this.#selectionDigits(chunk);
+        const next = overwriteHexDigits(a === b ? "" : chunk.digits, a === b ? 0 : a, a === b ? 0 : b, digits);
+        this.#commitEdit(chunk, next, true);
+        return true;
+    }
+
     #handleKeypadButton(btn: HTMLButtonElement): void {
         const key = btn.dataset.hexKey;
         if (key) {
@@ -917,6 +1014,10 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         else if (action === "copy") this.#copySelectionToClipboard(false);
         else if (action === "cut") this.#copySelectionToClipboard(true);
         else if (action === "paste") this.#requestPasteFromClipboard();
+        else if (action === "replace") this.#requestReplaceFromClipboard();
+        else if (action === "select") this.#toggleSelectMode();
+        else if (action === "help") this.#toggleKeypadHelp();
+        else if (action === "confirm") this.#confirmKeypad();
         else if (action === "all") this.selectAll();
     }
 
@@ -1014,12 +1115,16 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         if (!e.isPrimary) return;
         const hit = this.#cellHit(e);
         if (!hit) return;
+        if (!this.hasAttribute("data-keypad") && shouldShowHexKeypad()) {
+            this.setAttribute("data-keypad", "on");
+            this.#syncKeypadState();
+        }
         this.#cancelDrag();
         if (e.pointerType === "mouse" || e.pointerType === "pen") {
             e.preventDefault();
             this.#focusHost();
-            if (e.shiftKey) {
-                const current = this.#selChunk === hit.chunk ? this.#focusDigit >> 1 : hit.byteIndex;
+            if (e.shiftKey || this.#selectMode) {
+                const current = this.#selChunk === hit.chunk ? (this.#selectMode && this.#anchorDigit !== this.#focusDigit ? this.#anchorDigit : this.#focusDigit) >> 1 : hit.byteIndex;
                 this.#drag = {
                     chunk: hit.chunk,
                     pointerId: e.pointerId,
@@ -1031,7 +1136,11 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
                     moved: true,
                     timer: null
                 };
-                this.#selectByteRange(hit.chunk, current, hit.byteIndex);
+                if (this.#selectMode && this.#selChunk === hit.chunk) {
+                    this.#setSelection(hit.chunk, this.#anchorDigit, hit.digit);
+                } else {
+                    this.#selectByteRange(hit.chunk, current, hit.byteIndex);
+                }
             } else {
                 this.#setSelection(hit.chunk, hit.digit, hit.digit);
                 this.#drag = {
@@ -1106,7 +1215,11 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             if (drag.timer) clearTimeout(drag.timer);
             this.#drag = null;
             this.#focusHost();
-            this.#setSelection(drag.chunk, drag.anchorDigit, drag.anchorDigit);
+            if (this.#selectMode && this.#selChunk === drag.chunk) {
+                this.#setSelection(drag.chunk, this.#anchorDigit, drag.anchorDigit);
+            } else {
+                this.#setSelection(drag.chunk, drag.anchorDigit, drag.anchorDigit);
+            }
             return;
         }
         if (drag.mode === "touch-selecting") e.preventDefault();
@@ -1484,40 +1597,94 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             toggle.textContent = "ASCII off";
             toggle.addEventListener("click", this.#toggleLatin1);
 
+            const keypadDock = document.createElement("div");
+            keypadDock.className = "cw-hex-editor__keypad-dock";
+            const confirmRow = document.createElement("div");
+            confirmRow.className = "cw-hex-editor__keypad-confirm-row";
+            const helpEl = document.createElement("div");
+            helpEl.className = "cw-hex-editor__keypad-help";
+            helpEl.hidden = true;
+            helpEl.textContent = "0-F type · Sel selection · +00 insert byte · arrows move · Del zero/delete · Cut/Copy/Paste clipboard";
             const keypad = document.createElement("div");
             keypad.className = "cw-hex-editor__keypad";
             keypad.setAttribute("role", "group");
             keypad.setAttribute("aria-label", "Hex keypad");
-            const addKey = (label: string, hexKey?: string, action?: string, wide = false): void => {
+
+            const ICONS = {
+                clipR: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5" width="13" height="15.5" rx="2"/><rect x="9" y="3" width="6" height="3.2" rx="1"/><text x="12" y="16.2" text-anchor="middle" font-size="9" font-weight="700" fill="currentColor" stroke="none">R</text></svg>',
+                cut: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="7" r="2.2"/><circle cx="6" cy="17" r="2.2"/><path d="M8 8.2 19 17M8 15.8 19 7"/></svg>',
+                copy: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="10" height="11" rx="2"/><path d="M6 15V6a2 2 0 0 1 2-2h9"/></svg>',
+                paste: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="3" width="6" height="3" rx="1"/></svg>',
+                confirm: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.2 4.2L19 6.8"/></svg>'
+            };
+
+            type KeySpec = { label?: string; hexKey?: string; action?: string; icon?: keyof typeof ICONS; aria?: string; title?: string };
+            const addKey = (spec: KeySpec, parent: HTMLElement = keypad): HTMLButtonElement => {
                 const btn = document.createElement("button");
                 btn.type = "button";
                 btn.className = "cw-hex-editor__key";
-                btn.textContent = label;
-                if (hexKey !== undefined) btn.dataset.hexKey = hexKey;
-                if (action !== undefined) {
-                    btn.dataset.hexAction = action;
+                if (spec.icon) {
+                    btn.classList.add("cw-hex-editor__key--icon");
+                    btn.innerHTML = ICONS[spec.icon];
+                } else {
+                    btn.textContent = spec.label ?? "";
+                }
+                if (spec.hexKey !== undefined) btn.dataset.hexKey = spec.hexKey;
+                if (spec.action !== undefined) {
+                    btn.dataset.hexAction = spec.action;
                     btn.classList.add("cw-hex-editor__key--action");
                 }
-                if (wide) btn.classList.add("cw-hex-editor__key--wide");
-                keypad.append(btn);
+                if (spec.aria) btn.setAttribute("aria-label", spec.aria);
+                if (spec.title) btn.title = spec.title;
+                parent.append(btn);
+                return btn;
             };
-            for (const d of "0123456789ABCDEF") addKey(d, d);
-            addKey("\u2190", undefined, "left");
-            addKey("\u2192", undefined, "right");
-            addKey("\u2191", undefined, "up");
-            addKey("\u2193", undefined, "down");
-            addKey("\u232B", undefined, "backspace");
-            addKey("Del", undefined, "delete");
-            addKey("+00", undefined, "space", true);
-            addKey("Cut", undefined, "cut", true);
-            addKey("Copy", undefined, "copy", true);
-            addKey("Paste", undefined, "paste", true);
-            addKey("All", undefined, "all", true);
-            keypad.addEventListener("pointerdown", this.#onKeypadPointerDown);
-            keypad.addEventListener("click", this.#onKeypadClick);
 
+            const confirmBtn = addKey({ icon: "confirm", action: "confirm", aria: "Done", title: "Done" }, confirmRow);
+            confirmBtn.classList.add("cw-hex-editor__key--confirm");
+            // Row-major order per keypad sketch (7 columns × 4 rows).
+            const rows: KeySpec[][] = [
+                [
+                    { hexKey: "0", label: "0" }, { hexKey: "1", label: "1" }, { hexKey: "2", label: "2" }, { hexKey: "3", label: "3" },
+                    { label: "Sel", action: "select", aria: "Selection mode", title: "Selection mode — arrows extend selection" },
+                    { label: "?", action: "help", aria: "Keypad help", title: "Show keypad help" },
+                    { icon: "clipR", action: "replace", aria: "Replace with clipboard", title: "Replace selection or content with clipboard" }
+                ],
+                [
+                    { hexKey: "4", label: "4" }, { hexKey: "5", label: "5" }, { hexKey: "6", label: "6" }, { hexKey: "7", label: "7" },
+                    { icon: "cut", action: "cut", aria: "Cut", title: "Cut selection" },
+                    { icon: "copy", action: "copy", aria: "Copy", title: "Copy selection" },
+                    { icon: "paste", action: "paste", aria: "Paste", title: "Paste from clipboard" }
+                ],
+                [
+                    { hexKey: "8", label: "8" }, { hexKey: "9", label: "9" }, { hexKey: "A", label: "A" }, { hexKey: "B", label: "B" },
+                    { label: "Del", action: "delete", aria: "Delete", title: "Delete selected bytes / zero nibble" },
+                    { label: "\u2191", action: "up", aria: "Up", title: "Move up" },
+                    { label: "\u2193", action: "down", aria: "Down", title: "Move down" }
+                ],
+                [
+                    { hexKey: "C", label: "C" }, { hexKey: "D", label: "D" }, { hexKey: "E", label: "E" }, { hexKey: "F", label: "F" },
+                    { label: "+00", action: "space", aria: "Insert zero byte", title: "Insert 00 byte" },
+                    { label: "\u2190", action: "left", aria: "Left", title: "Move left" },
+                    { label: "\u2192", action: "right", aria: "Right", title: "Move right" }
+                ]
+            ];
+            let selectKeyRef: HTMLButtonElement | null = null;
+            let helpKeyRef: HTMLButtonElement | null = null;
+            for (const row of rows) {
+                for (const spec of row) {
+                    const btn = addKey(spec);
+                    if (spec.action === "select") selectKeyRef = btn;
+                    if (spec.action === "help") helpKeyRef = btn;
+                }
+            }
+            keypadDock.addEventListener("pointerdown", this.#onKeypadPointerDown);
+            keypadDock.addEventListener("click", this.#onKeypadClick);
+
+            confirmRow.append(confirmBtn);
+            keypadDock.append(confirmRow, helpEl, keypad);
             bar.append(colsLabel, encLabel, toggle);
-            wrap.append(head, scroll, latin1, bar, keypad);
+            wrap.append(head, scroll, latin1, bar, keypadDock);
             shadow.replaceChildren(style, wrap);
 
             this.#headColsInner = headColsInner;
@@ -1529,7 +1696,10 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             this.#toggle = toggle;
             this.#columnsSelect = colsSelect;
             this.#encodingSelect = encSelect;
-            this.#keypadEl = keypad;
+            this.#keypadEl = keypadDock;
+            this.#keypadHelpEl = helpEl;
+            this.#selectKeyBtn = selectKeyRef;
+            this.#helpKeyBtn = helpKeyRef;
             this.#chunks = [];
             this.#chunkByEl = new WeakMap();
             this.#selChunk = null;
@@ -1539,6 +1709,7 @@ export class CwHexEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             if (!this.hasAttribute("tabindex")) this.setAttribute("tabindex", "-1");
             this.style.setProperty("--addr-chars", String(Math.max(6, this.#addrDigits)));
             this.#syncControls();
+            this.#syncKeypadState();
             if (typeof ResizeObserver === "function") {
                 this.#resize = new ResizeObserver(this.#fitAll);
                 this.#resize.observe(scroll);

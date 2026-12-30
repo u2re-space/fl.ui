@@ -4,7 +4,7 @@
  * Change date and time: 12.45.00_03.08.2026
  * Reason for changes: Widget span/kind/clock/search fields in the shortcut editor.
  */
-import { registerModal } from "@fest-lib/lure";
+import { registerModalDialogBack } from "fl-ui/containers/modal/modal-back";
 import { closeDialogWithMotion, startDialogEnter } from "fl-ui/containers/motion";
 import {
     ICON_DISPLAY_OPTIONS,
@@ -873,7 +873,7 @@ export const openShortcutEditor = (options: ShortcutEditorOptions): void => {
     });
 
     if (registerForBackNavigation) {
-        unregisterBackNav = registerModal(modal, undefined, closeModal);
+        unregisterBackNav = registerModalDialogBack(modal);
     }
 
     modal.style.setProperty("color-scheme", theme === "light" ? "light only" : "dark only", "important");

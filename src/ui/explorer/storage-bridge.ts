@@ -125,6 +125,106 @@ const capacitorInvoke = async (
     return { ...wrapped, ...echo };
 };
 
+const NATIVE_CHUNK_BYTES = 64 * 1024;
+
+type NativeChunkSource = {
+    channel: string;
+    payload: Record<string, unknown>;
+};
+
+const joinByteChunks = (chunks: Uint8Array[], total: number): Uint8Array => {
+    if (chunks.length === 1) return chunks[0];
+    const out = new Uint8Array(total);
+    let at = 0;
+    for (const chunk of chunks) {
+        out.set(chunk, at);
+        at += chunk.length;
+    }
+    return out;
+};
+
+/** Large native files come as chunk metadata; fetch fixed-size hex chunks on demand. */
+const readNativeChunkedBytes = async (source: NativeChunkSource, sizeHint?: number): Promise<Uint8Array> => {
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    let offset = 0;
+    let expected = Number(sizeHint);
+    if (!Number.isFinite(expected) || expected <= 0) expected = -1;
+    for (let guard = 0; guard < 4096; guard++) {
+        if (expected >= 0 && offset >= expected) break;
+        const echo = await capacitorInvoke(source.channel, {
+            ...source.payload,
+            offset,
+            length: NATIVE_CHUNK_BYTES
+        });
+        const hex = String(echo.hex || "");
+        const bytes = hex ? bytesFromCompactHex(hex) : null;
+        if (!bytes || bytes.length === 0) break;
+        chunks.push(bytes);
+        offset += bytes.length;
+        total += bytes.length;
+        const reported = Number(echo.size);
+        if (Number.isFinite(reported) && reported > 0) expected = reported;
+        if (bytes.length < NATIVE_CHUNK_BYTES) break;
+    }
+    return joinByteChunks(chunks, total);
+};
+
+const looksBinaryBridgeBytes = (bytes: Uint8Array, mime: string, name: string): boolean => {
+    const t = String(mime || "").toLowerCase();
+    const n = String(name || "").toLowerCase();
+    const textName = /\.(md|markdown|txt|log|csv|json|xml|html?|css|js|ts|ya?ml)$/i.test(n);
+    if (
+        t.startsWith("image/") ||
+        t.startsWith("audio/") ||
+        t.startsWith("video/") ||
+        t.includes("pdf") ||
+        t.includes("zip") ||
+        t.includes("octet-stream")
+    ) {
+        if (textName) return false;
+        if (t.includes("pdf") || t.startsWith("image/") || t.startsWith("audio/") || t.startsWith("video/")) {
+            return true;
+        }
+    }
+    if (/\.(pdf|png|jpe?g|gif|webp|zip|apk|gz|gzip|svgz|br|bz|bz2)$/i.test(n)) return true;
+    const cap = Math.min(bytes.length, 256);
+    let nul = 0;
+    for (let i = 0; i < cap; i++) if (bytes[i] === 0) nul++;
+    return nul > 2;
+};
+
+const hydrateChunkedDocumentEcho = async (
+    echo: Record<string, unknown>,
+    payload: Record<string, unknown>
+): Promise<Record<string, unknown>> => {
+    const bytes = await readNativeChunkedBytes(
+        { channel: "document:load", payload },
+        Number(echo.size)
+    );
+    const mime = String(echo.mime || "application/octet-stream");
+    const name = String(echo.name || "document.txt");
+    const merged: Record<string, unknown> = { ...echo };
+    delete merged.chunked;
+    delete merged.chunk;
+    delete merged.offset;
+    delete merged.bytes;
+    delete merged.hex;
+    delete merged.content;
+    delete merged.text;
+    if (looksBinaryBridgeBytes(bytes, mime, name)) {
+        merged.binary = true;
+        merged.error = "binary";
+        merged.hex = bytesToCompactHex(bytes);
+    } else {
+        merged.binary = false;
+        merged.content = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+        delete merged.error;
+    }
+    merged.size = bytes.length;
+    return merged;
+};
+
 /**
  * WHY: Speed Dial / shortcuts store `file:///storage/emulated/0/…`, `/mnt/sdcard/…`,
  * or `sdcard/…`. CwsStorageHost only understands `/sdcard/` `/saf/`.
@@ -270,14 +370,15 @@ export const readNativeStorageFile = async (
     const parsed = parseNativeStoragePath(virtualPath);
     if (!parsed) return null;
     const readOnce = async (): Promise<{ file: File | null; error: string }> => {
-        const echo = await capacitorInvoke("storage:read", {
+        const payload = {
             root: parsed.root,
             path: parsed.rel,
             ...mountFields(parsed)
-        });
+        };
+        const echo = await capacitorInvoke("storage:read", payload);
         const name = String(echo.name || virtualPath.split("/").filter(Boolean).pop() || "file");
         const error = String(echo.error || "");
-        const file = await fileFromReadEcho(echo, name);
+        const file = await fileFromReadEcho(echo, name, { channel: "storage:read", payload });
         return { file, error };
     };
     let got = await readOnce();
@@ -293,10 +394,16 @@ export const readNativeStorageFile = async (
 
 const fileFromReadEcho = async (
     echo: Record<string, unknown>,
-    fallbackName: string
+    fallbackName: string,
+    chunkSource?: NativeChunkSource
 ): Promise<File | null> => {
     const name = String(echo.name || fallbackName || "file");
     const mime = String(echo.mime || echo.mimeType || "application/octet-stream");
+    if (echo.chunked === true) {
+        if (!chunkSource) return null;
+        const bytes = await readNativeChunkedBytes(chunkSource, Number(echo.size));
+        return bytes.length ? new File([bytes], name, { type: mime || "application/octet-stream" }) : null;
+    }
     const hex = String(echo.hex || "");
     const fromHex = hex ? bytesFromCompactHex(hex) : null;
     if (fromHex) return new File([fromHex], name, { type: mime || "application/octet-stream" });
@@ -377,6 +484,7 @@ export const loadCapacitorDocument = async (input: {
         virtualPath: String(input.path || "").trim()
     };
     let echo = await capacitorInvoke("document:load", payload);
+    if (echo.chunked === true) echo = await hydrateChunkedDocumentEcho(echo, payload);
     let doc = documentFromLoadEcho(echo);
     if (doc) return doc;
     const retryUri = payload.uri || String(echo.uri || echo.url || "").trim();
@@ -391,13 +499,15 @@ export const loadCapacitorDocument = async (input: {
         const requested = await requestAllFilesAccessIfNeeded(err);
         if (!requested) return null;
         if (input.pending) await capacitorInvoke("launcher:restash-share-file", {});
-        echo = await capacitorInvoke("document:load", {
+        const retryPayload = {
             pending: false,
             uri: retryUri,
             url: retryUri,
             path: retryPath,
             virtualPath: retryPath
-        });
+        };
+        echo = await capacitorInvoke("document:load", retryPayload);
+        if (echo.chunked === true) echo = await hydrateChunkedDocumentEcho(echo, retryPayload);
         doc = documentFromLoadEcho(echo);
     }
     return doc;
@@ -407,8 +517,13 @@ export const loadCapacitorDocument = async (input: {
 export const readNativeStorageUri = async (uri: string): Promise<File | null> => {
     const target = String(uri || "").trim();
     if (!/^(?:content|file):/i.test(target)) return null;
-    const echo = await capacitorInvoke("storage:read-uri", { uri: target });
-    const fromUri = await fileFromReadEcho(echo, target.split("/").filter(Boolean).pop() || "file");
+    const payload = { uri: target };
+    const echo = await capacitorInvoke("storage:read-uri", payload);
+    const fromUri = await fileFromReadEcho(
+        echo,
+        target.split("/").filter(Boolean).pop() || "file",
+        { channel: "storage:read-uri", payload }
+    );
     if (fromUri) return fromUri;
     const mapped = toNativeStorageVirtualPath(target);
     if (mapped) return readNativeStorageFile(mapped, { requestAccess: false });
@@ -524,6 +639,7 @@ export const saveDocumentMimeForName = (filename: string, fallback = "text/markd
     if (n.endsWith(".txt") || n.endsWith(".log") || n.endsWith(".csv")) return "text/plain";
     if (n.endsWith(".html") || n.endsWith(".htm")) return "text/html";
     if (n.endsWith(".svg")) return "image/svg+xml";
+    if (n.endsWith(".svgz")) return "application/gzip";
     return fallback;
 };
 
@@ -640,7 +756,8 @@ export const openNativeStorageDocument = async (): Promise<NativeOpenDocumentRes
         channel: "storage:open-document",
         payload: {}
     })) as { ok?: boolean; error?: string; echo?: Record<string, unknown> } | null);
-    const echo = (r?.echo || {}) as Record<string, unknown>;
+    const rawEcho = r?.echo && typeof r.echo === "object" ? (r.echo as Record<string, unknown>) : (r as Record<string, unknown> | null);
+    const echo = (rawEcho || {}) as Record<string, unknown>;
     const err = String(echo.error || r?.error || "");
     if (/cancel/i.test(err)) return { ok: false, cancelled: true };
     const uri = String(echo.uri || echo.url || "").trim();
@@ -648,15 +765,41 @@ export const openNativeStorageDocument = async (): Promise<NativeOpenDocumentRes
         || toNativeStorageVirtualPath(uri);
     const name = String(echo.name || virtualPath.split("/").filter(Boolean).pop() || "document.md");
     const mime = String(echo.mime || echo.mimeType || "text/markdown");
-    let text = String(echo.text || echo.content || "");
-    if (!text && uri) {
-        const loaded = await loadCapacitorDocument({ uri, path: virtualPath });
-        if (loaded?.content) {
-            text = loaded.content;
+    let file: File | null = null;
+    if (echo.chunked === true) {
+        try {
+            let bytes: Uint8Array | null = null;
+            if (uri) {
+                bytes = await readNativeChunkedBytes({ channel: "storage:read-uri", payload: { uri } }, Number(echo.size));
+            } else if (virtualPath) {
+                const parsed = parseNativeStoragePath(virtualPath);
+                if (parsed) {
+                    bytes = await readNativeChunkedBytes(
+                        {
+                            channel: "storage:read",
+                            payload: { root: parsed.root, path: parsed.rel, ...mountFields(parsed) }
+                        },
+                        Number(echo.size)
+                    );
+                }
+            }
+            if (bytes && bytes.length) file = new File([bytes], name, { type: mime || "application/octet-stream" });
+        } catch {
+            file = null;
+        }
+    } else {
+        const text = String(echo.text || echo.content || "");
+        if (text) file = new File([text], name, { type: mime || "text/markdown" });
+        else if (uri) {
+            const loaded = await loadCapacitorDocument({ uri, path: virtualPath });
+            if (loaded?.hex) {
+                const bytes = bytesFromCompactHex(loaded.hex);
+                if (bytes) file = new File([bytes], name, { type: mime || "application/octet-stream" });
+            } else if (loaded?.content) {
+                file = new File([loaded.content], name, { type: mime || "text/markdown" });
+            }
         }
     }
-    let file: File | null = null;
-    if (text) file = new File([text], name, { type: mime || "text/markdown" });
     const ok = r?.ok !== false && Boolean(file);
     return {
         ok,

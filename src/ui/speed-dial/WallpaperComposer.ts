@@ -17,7 +17,7 @@
  * Orientation: the preview canvas tracks the current screen orientation like the shell
  * wallpaper canvas does (orient 0/2 = portrait scene, 1/3 = landscape scene).
  */
-import { registerModal } from "@fest-lib/lure";
+import { registerModalDialogBack } from "fl-ui/containers/modal/modal-back";
 import { closeDialogWithMotion, startDialogEnter } from "fl-ui/containers/motion";
 import {
     getAppWallpaperLayout,
@@ -477,10 +477,7 @@ export const openWallpaperComposer = (options: WallpaperComposerOptions): Promis
             void onConfirm(result);
         });
 
-        unregisterBackNav = registerModal(modal, undefined, () => {
-            closeModal(false);
-            onCancel?.();
-        });
+        unregisterBackNav = registerModalDialogBack(modal);
 
         /* Boot the draft: stored layout when framing the current wallpaper, else center. */
         syncOrient();

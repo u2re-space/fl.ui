@@ -112,15 +112,17 @@ const registerShellOverlays = (): void => {
     registerCloseable({
         id: "speed-dial-editor",
         priority: ClosePriority.MODAL,
-        isActive: () => Boolean(document.querySelector("dialog.speed-dial-editor[open], dialog.sd-icon-picker[open]")),
+        isActive: () =>
+            Array.from(document.querySelectorAll<HTMLDialogElement>("dialog[open]")).some(
+                (d) => d.isConnected && !d.hasAttribute("data-ui-closing")
+            ),
         close: () => {
-            document.querySelectorAll<HTMLDialogElement>("dialog.speed-dial-editor[open], dialog.sd-icon-picker[open]").forEach((d) => {
-                try {
-                    d.close();
-                } catch {
-                    d.remove();
-                }
-            });
+            const dialogs = Array.from(document.querySelectorAll<HTMLDialogElement>("dialog[open]")).filter(
+                (d) => d.isConnected && !d.hasAttribute("data-ui-closing")
+            );
+            const top = dialogs[dialogs.length - 1];
+            if (!top) return false;
+            top.dispatchEvent(new Event("cancel", { cancelable: true }));
             return true;
         }
     });

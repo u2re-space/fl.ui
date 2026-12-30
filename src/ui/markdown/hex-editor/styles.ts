@@ -344,25 +344,44 @@ export const HEX_EDITOR_SHADOW_CSS = `
     cursor: pointer;
     min-height: 1.5rem;
 }
-.cw-hex-editor__keypad {
+.cw-hex-editor__keypad-dock {
     display: none;
     grid-column: 1 / -1;
     grid-row: 4;
     box-sizing: border-box;
-    grid-template-columns: repeat(8, minmax(0, 1fr));
+    flex-direction: column;
     gap: 0.25rem;
-    padding: 0.35rem 0.5rem calc(0.35rem + env(safe-area-inset-bottom, 0px));
+    padding: 0.3rem 0.5rem calc(0.35rem + env(safe-area-inset-bottom, 0px));
     border-top: 1px solid rgba(128, 128, 128, 0.25);
     background: color-mix(in oklab, var(--view-bg, transparent) 88%, transparent);
     position: relative;
     z-index: 3;
 }
-:host([data-keypad="on"]) .cw-hex-editor__keypad {
+:host([data-keypad="on"]) .cw-hex-editor__keypad-dock {
+    display: flex;
+}
+.cw-hex-editor__keypad-confirm-row {
+    display: flex;
+    justify-content: flex-end;
+}
+.cw-hex-editor__keypad {
     display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 0.25rem;
+    min-width: 0;
+}
+.cw-hex-editor__keypad-help {
+    font-size: 0.68rem;
+    line-height: 1.3;
+    color: var(--view-muted, currentColor);
+    padding: 0.1rem 0.05rem;
+}
+.cw-hex-editor__keypad-help[hidden] {
+    display: none !important;
 }
 .cw-hex-editor__key {
     box-sizing: border-box;
-    min-height: 2rem;
+    min-height: 2.2rem;
     margin: 0;
     padding: 0;
     border: 1px solid rgba(128, 128, 128, 0.35);
@@ -370,8 +389,11 @@ export const HEX_EDITOR_SHADOW_CSS = `
     background: var(--view-bg, transparent);
     color: inherit;
     font: inherit;
-    font-size: 0.8rem;
+    font-size: 0.82rem;
     line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     cursor: pointer;
     touch-action: manipulation;
     user-select: none;
@@ -380,11 +402,24 @@ export const HEX_EDITOR_SHADOW_CSS = `
 .cw-hex-editor__key:active {
     background: rgba(0, 122, 204, 0.25);
 }
+.cw-hex-editor__key[aria-pressed="true"],
+.cw-hex-editor__key[aria-expanded="true"] {
+    background: rgba(0, 122, 204, 0.25);
+    border-color: rgba(0, 122, 204, 0.65);
+}
 .cw-hex-editor__key--action {
     font-size: 0.72rem;
 }
-.cw-hex-editor__key--wide {
-    grid-column: span 2;
+.cw-hex-editor__key--icon svg {
+    width: 1.15rem;
+    height: 1.15rem;
+    display: block;
+}
+.cw-hex-editor__key--confirm {
+    width: 2.5rem;
+    min-height: 1.9rem;
+    border-color: rgba(0, 122, 204, 0.55);
+    background: color-mix(in oklab, var(--view-bg, transparent) 80%, #007acc 20%);
 }
 `;
 

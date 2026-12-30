@@ -5,6 +5,7 @@
  * Reason for changes: Tap outside the open core rail dismisses it.
  */
 
+import { ClosePriority, registerCloseable } from "@fest-lib/lure";
 import { getSpeedDialActionRegistry } from "./action-registry";
 import { bindRailItemMenu } from "./rail-menu";
 import {
@@ -219,6 +220,17 @@ export function mountCoreRail(host: HTMLElement): () => void {
         open = false;
         syncOpen();
     });
+    const disposeBack = registerCloseable({
+        id: "speed-dial-core-rail",
+        priority: ClosePriority.SIDEBAR,
+        isActive: () => open && rail.isConnected,
+        close: () => {
+            if (!open) return false;
+            open = false;
+            syncOpen();
+            return true;
+        }
+    });
 
     const isRailKeepOpenTarget = (ev: Event): boolean => {
         const path =
@@ -249,6 +261,7 @@ export function mountCoreRail(host: HTMLElement): () => void {
     document.addEventListener("pointerdown", onDocPointer, { capture: true });
 
     return () => {
+        disposeBack();
         disposeExclusive();
         disposeContrast();
         document.removeEventListener("pointerdown", onDocPointer, { capture: true } as EventListenerOptions);

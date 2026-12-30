@@ -67,6 +67,11 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
     #scrollGuard: KeyboardScrollGuard | null = null;
     #encodingSelect: HTMLSelectElement | null = null;
     #encoding: HexTextEncoding = defaultRawEncoding();
+    #inlineBoundCode: HTMLElement | null = null;
+    #unsubInline: (() => void) | null = null;
+    #inlineTouch: { pointerId: number; startX: number; startY: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
+    #suppressContextOnce = false;
+    #pendingUrlRange: Range | null = null;
 
     get encoding(): HexTextEncoding {
         return this.#encoding;
@@ -202,6 +207,7 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.#bindEmptyFocus();
         this.#bindNewlines();
         this.#bindScrollGuard();
+        this.#bindInlineBase64();
         if (isNativeCapacitorHost()) this.#bindKeyboardPad();
     }
 
@@ -214,6 +220,541 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
         this.#unsubEmpty = null;
         this.#unsubNewlines?.();
         this.#unsubNewlines = null;
+        this.#unbindInlineBase64();
+    }
+
+    #unbindInlineBase64(): void {
+        this.#unsubInline?.();
+        this.#unsubInline = null;
+        this.#inlineBoundCode = null;
+        if (this.#inlineTouch?.timer) clearTimeout(this.#inlineTouch.timer);
+        this.#inlineTouch = null;
+        this.#suppressContextOnce = false;
+    }
+
+    #cancelInlineTouch(): void {
+        const touch = this.#inlineTouch;
+        if (touch?.timer) clearTimeout(touch.timer);
+        this.#inlineTouch = null;
+    }
+
+    #emitNotice(message: string): void {
+        try {
+            this.dispatchEvent(
+                new CustomEvent("cwsp-raw-notice", {
+                    detail: { message },
+                    bubbles: true,
+                    composed: true
+                })
+            );
+        } catch {
+            /* notice optional */
+        }
+    }
+
+    #selectedCodeRange(): Range | null {
+        const code = this.#code;
+        if (!code) return null;
+        const root = this.shadowRoot as (ShadowRoot & { getSelection?: () => Selection | null }) | null;
+        const sel = root?.getSelection?.() ?? document.getSelection();
+        if (!sel || !sel.rangeCount) return null;
+        const range = sel.getRangeAt(0);
+        if (range.collapsed) return null;
+        const common = range.commonAncestorContainer;
+        if (common !== code && !code.contains(common)) return null;
+        return range.cloneRange();
+    }
+
+    #textNodesInCode(): Text[] {
+        const code = this.#code;
+        const out: Text[] = [];
+        if (!code) return out;
+        const walk = (node: Node): void => {
+            if (node.nodeType === Node.TEXT_NODE) {
+                out.push(node as Text);
+                return;
+            }
+            for (let child = node.firstChild; child; child = child.nextSibling) walk(child);
+        };
+        walk(code);
+        return out;
+    }
+
+    #rangeForOffsets(start: number, end: number): Range | null {
+        const code = this.#code;
+        if (!code) return null;
+        const nodes = this.#textNodesInCode();
+        let pos = 0;
+        let startNode: Text | null = null;
+        let startOffset = 0;
+        let endNode: Text | null = null;
+        let endOffset = 0;
+        for (const node of nodes) {
+            const len = node.data.length;
+            const next = pos + len;
+            if (!startNode && start <= next) {
+                startNode = node;
+                startOffset = Math.max(0, Math.min(len, start - pos));
+            }
+            if (!endNode && end <= next) {
+                endNode = node;
+                endOffset = Math.max(0, Math.min(len, end - pos));
+                break;
+            }
+            pos = next;
+        }
+        if (!startNode || !endNode) return null;
+        const range = document.createRange();
+        try {
+            range.setStart(startNode, startOffset);
+            range.setEnd(endNode, endOffset);
+        } catch {
+            return null;
+        }
+        return range;
+    }
+
+    #transformUrl(mode: "encode" | "decode", savedRange?: Range | null): void {
+        const code = this.#ensureTree();
+        let range: Range | null = null;
+        if (savedRange && code.contains(savedRange.commonAncestorContainer)) {
+            range = savedRange;
+        } else {
+            range = this.#selectedCodeRange();
+        }
+        const hadSelection = Boolean(range);
+        let targetText: string;
+        if (range) {
+            targetText = range.toString();
+        } else {
+            const value = this.value;
+            if (!value) {
+                this.#emitNotice("Nothing to URL encode/decode");
+                return;
+            }
+            const full = this.#rangeForOffsets(0, value.length);
+            if (!full) return;
+            range = full;
+            targetText = value;
+        }
+        let transformed: string;
+        try {
+            transformed = mode === "encode" ? encodeURIComponent(targetText) : decodeURIComponent(targetText);
+        } catch {
+            this.#emitNotice("Invalid URL-encoded text");
+            return;
+        }
+        if (transformed === targetText) {
+            this.#emitNotice(mode === "encode" ? "Nothing to URL encode" : "Nothing to URL decode");
+            return;
+        }
+        code.focus({ preventScroll: true });
+        const root = this.shadowRoot as (ShadowRoot & { getSelection?: () => Selection | null }) | null;
+        const sel = root?.getSelection?.() ?? document.getSelection();
+        if (!sel) return;
+        sel.removeAllRanges();
+        sel.addRange(range);
+        let ok = false;
+        try {
+            ok = document.execCommand("insertText", false, transformed);
+        } catch {
+            ok = false;
+        }
+        if (!ok) {
+            range.deleteContents();
+            const node = document.createTextNode(transformed);
+            range.insertNode(node);
+            range.setStartAfter(node);
+            range.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(range);
+            if (!(code.textContent || "").endsWith("\n")) code.append("\n");
+            code.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        }
+        this.#scrollGuard?.capture?.();
+        const scope = hadSelection ? "selection" : "text";
+        this.#emitNotice(mode === "encode" ? `URL-encoded ${scope}` : `URL-decoded ${scope}`);
+    }
+
+    #offsetAtPoint(clientX: number, clientY: number): number | null {
+        const code = this.#code;
+        if (!code) return null;
+        const root = this.shadowRoot as (ShadowRoot & { elementFromPoint?: (x: number, y: number) => Element | null }) | null;
+        const hit = root?.elementFromPoint?.(clientX, clientY) ?? null;
+        const docHit = document.elementFromPoint?.(clientX, clientY) ?? null;
+        const target = hit && (hit === code || code.contains(hit)) ? hit : null;
+        if (!target) {
+            if (!(docHit instanceof Element) || (docHit !== this && !docHit.contains(this))) return null;
+        }
+        const nodes = this.#textNodesInCode();
+        if (!nodes.length) return null;
+        let style: CSSStyleDeclaration | null = null;
+        try {
+            style = getComputedStyle(code);
+        } catch {
+            style = null;
+        }
+        const parsedLineHeight = Number.parseFloat(style?.lineHeight || "");
+        const fallbackLineHeight = parsedLineHeight > 0 ? parsedLineHeight : 20;
+        let pos = 0;
+        for (const node of nodes) {
+            const data = node.data;
+            const len = data.length;
+            if (!len) continue;
+            const probe = document.createRange();
+            probe.selectNodeContents(node);
+            const rects = Array.from(probe.getClientRects());
+            if (!rects.length) {
+                pos += len;
+                continue;
+            }
+            let firstTop = Infinity;
+            let lastBottom = -Infinity;
+            for (const rect of rects) {
+                if (rect.top < firstTop) firstTop = rect.top;
+                if (rect.bottom > lastBottom) lastBottom = rect.bottom;
+            }
+            const lineHeight = Number.isFinite(rects[0].height) && rects[0].height > 0
+                ? Math.max(rects[0].height, fallbackLineHeight)
+                : fallbackLineHeight;
+            if (clientY < firstTop - lineHeight * 1.5 || clientY > lastBottom + lineHeight * 1.5) {
+                pos += len;
+                continue;
+            }
+            const lines = data.split("\n");
+            const lineStep = lineHeight > 0 ? lineHeight : fallbackLineHeight;
+            let lineStart = 0;
+            let bestLi = -1;
+            let bestDist = Infinity;
+            for (let li = 0; li < lines.length; li++) {
+                const lineTop = firstTop + li * lineStep;
+                const lineBottom = lineTop + lineStep;
+                /* WHY: tight vertical hit prevents a token on the next line matching the previous line's margin. */
+                if (clientY >= lineTop - 2 && clientY <= lineBottom + 2) {
+                    const dist = Math.abs(clientY - (lineTop + lineStep * 0.5));
+                    if (dist < bestDist) {
+                        bestDist = dist;
+                        bestLi = li;
+                    }
+                }
+            }
+            if (bestLi >= 0) {
+                const lineText = lines[bestLi];
+                const lineTop = firstTop + bestLi * lineStep;
+                for (let i = 0; i < bestLi; i++) lineStart += lines[i].length + 1;
+                const lineRect =
+                    rects.find((r) => Math.abs(r.top - lineTop) < 2 && r.width > 0)
+                    || rects.find((r) => Math.abs(r.top - lineTop) < 2)
+                    || rects[0];
+                const left = lineRect ? lineRect.left : rects[0].left;
+                let charWidth = lineText.length && lineRect && lineRect.width > 0 ? lineRect.width / lineText.length : 0;
+                if (!(charWidth > 0)) {
+                    try {
+                        const one = document.createRange();
+                        one.setStart(node, lineStart);
+                        one.setEnd(node, Math.min(len, lineStart + 1));
+                        const cr = one.getClientRects()[0];
+                        if (cr && cr.width > 0) charWidth = cr.width;
+                    } catch {
+                        /* fallback */
+                    }
+                }
+                if (!(charWidth > 0)) charWidth = 7.8;
+                let ci = lineText.length ? Math.round((clientX - left) / charWidth) : 0;
+                ci = Math.max(0, Math.min(lineText.length, ci));
+                return pos + lineStart + ci;
+            }
+            pos += len;
+        }
+        return null;
+    }
+
+    #scanInlineBase64(text: string, offset: number): { start: number; end: number; text: string; kind: "data" | "bare" } | null {
+        if (!text) return null;
+        const anchorOffset = Math.max(0, Math.min(offset, text.length));
+        const scanDataInRange = (
+            rangeStart: number,
+            rangeEnd: number,
+            multiline: boolean
+        ): { start: number; end: number; text: string; kind: "data" } | null => {
+            if (rangeEnd <= rangeStart) return null;
+            const lower = text.slice(rangeStart, rangeEnd).toLowerCase();
+            let search = 0;
+            let first: { start: number; end: number; text: string; kind: "data" } | null = null;
+            while (search < lower.length) {
+                const idx = lower.indexOf("data:", search);
+                if (idx < 0) break;
+                const start = rangeStart + idx;
+                const comma = text.indexOf(",", start);
+                if (comma < 0 || comma >= rangeEnd) {
+                    search = idx + 5;
+                    continue;
+                }
+                const header = text.slice(start, comma).toLowerCase();
+                let end = comma + 1;
+                if (header.includes(";base64")) {
+                    /* WHY: SVG editors wrap href data URLs across lines; base64 payload ignores whitespace. */
+                    const allowed = multiline ? /[A-Za-z0-9+/=_\-\s]/ : /[A-Za-z0-9+/=_-]/;
+                    while (end < rangeEnd && allowed.test(text[end])) end += 1;
+                    while (end > comma + 1 && /\s/.test(text[end - 1])) end -= 1;
+                } else if (multiline) {
+                    end = rangeEnd;
+                    while (end > comma + 1 && /[\s.,;:!?]/.test(text[end - 1])) end -= 1;
+                } else {
+                    while (end < rangeEnd && !/\s/.test(text[end])) end += 1;
+                    while (end > comma + 1 && /[.,;:!?]/.test(text[end - 1])) end -= 1;
+                }
+                if (end <= comma + 1) {
+                    search = idx + 5;
+                    continue;
+                }
+                const token = { start, end, text: text.slice(start, end), kind: "data" as const };
+                if (anchorOffset >= start && anchorOffset <= end) return token;
+                if (!first) first = token;
+                search = idx + Math.max(5, end - start);
+            }
+            return first;
+        };
+        /* WHY: quoted href="data:..." can be 300KB across thousands of lines; resolve whole value first. */
+        for (const q of ['"', "'"]) {
+            const before = text.lastIndexOf(q, Math.min(anchorOffset, Math.max(0, text.length - 1)));
+            if (before < 0) continue;
+            const after = text.indexOf(q, anchorOffset);
+            if (after <= before) continue;
+            if (anchorOffset < before + 1 || anchorOffset > after) continue;
+            const seg = text.slice(before + 1, after);
+            if (!/data:/i.test(seg)) continue;
+            const token = scanDataInRange(before + 1, after, true);
+            if (token) return token;
+        }
+        /* Clicking the href= attribute name right before its quoted data URL also opens the token. */
+        for (const q of ['"', "'"]) {
+            const open = text.indexOf(q, anchorOffset);
+            if (open < 0 || open - anchorOffset > 24) continue;
+            const close = text.indexOf(q, open + 1);
+            if (close <= open) continue;
+            const before = text.slice(Math.max(0, open - 24), open);
+            if (!/(?:href|src)\s*=\s*$/i.test(before)) continue;
+            const token = scanDataInRange(open + 1, close, true);
+            if (token) return token;
+        }
+        const boundary = /[\s"'`<>()\[\]{}]/;
+        const isBoundary = (ch: string): boolean => boundary.test(ch);
+        let anchor = anchorOffset;
+        if (anchor > 0 && (anchor >= text.length || isBoundary(text[anchor]))) anchor -= 1;
+        let segStart = anchor;
+        while (segStart > 0 && !isBoundary(text[segStart - 1])) segStart -= 1;
+        let segEnd = anchor;
+        while (segEnd < text.length && !isBoundary(text[segEnd])) segEnd += 1;
+        if (segEnd <= segStart) return null;
+        const seg = text.slice(segStart, segEnd);
+        if (/data:/i.test(seg)) {
+            const token = scanDataInRange(segStart, segEnd, false);
+            if (token) return token;
+        }
+        if (!/^[A-Za-z0-9+/=_-]+$/.test(seg)) return null;
+        const compact = seg.replace(/[\r\n\t]/g, "");
+        if (compact.length < 8) return null;
+        if (!(/[=+/_-]/.test(compact) || /\d/.test(compact) || compact.length >= 24)) return null;
+        return { start: segStart, end: segEnd, text: seg, kind: "bare" };
+    }
+
+    #inlineTokenAtPoint(clientX: number, clientY: number): { start: number; end: number; text: string; kind: "data" | "bare" } | null {
+        const offset = this.#offsetAtPoint(clientX, clientY);
+        if (offset === null) return null;
+        const value = this.value;
+        return this.#scanInlineBase64(value, Math.min(offset, value.length));
+    }
+
+    #dispatchInlineBase64(token: { start: number; end: number; text: string; kind: "data" | "bare" }): void {
+        try {
+            this.dispatchEvent(
+                new CustomEvent("cwsp-open-inline-base64", {
+                    detail: token,
+                    bubbles: true,
+                    composed: true,
+                    cancelable: true
+                })
+            );
+        } catch {
+            /* ignore */
+        }
+    }
+
+    #scanLinkAtOffset(text: string, offset: number): { start: number; end: number; text: string } | null {
+        if (!text) return null;
+        const anchor = Math.max(0, Math.min(offset, text.length));
+        const lineStart = text.lastIndexOf("\n", Math.max(0, anchor - 1)) + 1;
+        const nl = text.indexOf("\n", anchor);
+        const lineEnd = nl < 0 ? text.length : nl;
+        const line = text.slice(lineStart, lineEnd);
+        const local = Math.max(0, Math.min(line.length, anchor - lineStart));
+        const make = (s: number, e: number): { start: number; end: number; text: string } | null => {
+            if (s < 0 || e <= s) return null;
+            const raw = text.slice(lineStart + s, lineStart + e);
+            const trimmed = raw.trim();
+            if (!trimmed) return null;
+            const start = lineStart + s + raw.indexOf(trimmed);
+            return { start, end: start + trimmed.length, text: trimmed };
+        };
+        const mdRe = /!?\[[^\]]*\]\(\s*(?:<([^>\n]+)>|([^\s)\n]+))(?:\s+["'][^"'\n]*["'])?\s*\)/g;
+        for (const m of line.matchAll(mdRe)) {
+            const start = m.index ?? 0;
+            const end = start + m[0].length;
+            if (local < start || local > end) continue;
+            const target = m[1] || m[2] || "";
+            const rel = m[0].lastIndexOf(target);
+            if (target && rel >= 0) return make(start + rel, start + rel + target.length);
+        }
+        const refMatch = /^\s*\[[^\]]+\]:\s*(\S+)/.exec(line);
+        if (refMatch && local >= (refMatch.index || 0) && local <= refMatch[0].length) {
+            const target = refMatch[1] || "";
+            const rel = refMatch[0].indexOf(target);
+            if (target && rel >= 0) return make((refMatch.index || 0) + rel, (refMatch.index || 0) + rel + target.length);
+        }
+        const attrRe = /\b(?:href|src)\s*=\s*(?:"([^"\n]*)"|'([^'\n]*)'|([^\s>\n]+))/gi;
+        for (const m of line.matchAll(attrRe)) {
+            const start = m.index ?? 0;
+            const end = start + m[0].length;
+            if (local < start || local > end) continue;
+            const target = m[1] ?? m[2] ?? m[3] ?? "";
+            const rel = m[0].lastIndexOf(target);
+            if (target && rel >= 0) return make(start + rel, start + rel + target.length);
+        }
+        const autoRe = /<((?:https?:\/\/|www\.|\.{0,2}\/|\/)[^>\s]+)>/gi;
+        for (const m of line.matchAll(autoRe)) {
+            const start = m.index ?? 0;
+            const end = start + m[0].length;
+            if (local < start || local > end) continue;
+            const target = m[1] || "";
+            const rel = m[0].indexOf(target);
+            if (target && rel >= 0) return make(start + rel, start + rel + target.length);
+        }
+        const urlRe = /(?:https?:\/\/|www\.)[^\s"'`<>()\[\]{}]+/gi;
+        for (const m of line.matchAll(urlRe)) {
+            const start = m.index ?? 0;
+            const target = m[0].replace(/[.,;:!?]+$/, "");
+            const end = start + target.length;
+            if (target && local >= start && local <= end) return make(start, end);
+        }
+        const boundary = /[\s"'`<>()\[\]{}]/;
+        let segStart = Math.max(0, Math.min(local, line.length));
+        if (segStart > 0 && (segStart >= line.length || boundary.test(line[segStart]))) segStart -= 1;
+        let segEnd = segStart;
+        while (segStart > 0 && !boundary.test(line[segStart - 1])) segStart -= 1;
+        while (segEnd < line.length && !boundary.test(line[segEnd])) segEnd += 1;
+        if (segEnd <= segStart) return null;
+        let seg = line.slice(segStart, segEnd).replace(/[.,;:!?]+$/, "");
+        if (!seg || /^data:/i.test(seg)) return null;
+        const hasSlashPath = /^(?:\.{1,2}\/|\/|[\w.@%+\-]+\/)[^\s]*$/.test(seg) && !/^\/\//.test(seg);
+        const hasKnownExt = /^[\w.@%+\-]+\.(?:md|markdown|mdown|mkd|mkdn|mdtxt|mdtext|txt|text|html?|xhtml|xml|svg|svgz|jsonc?|json5|ya?ml|toml|ini|cfg|conf|env|log|csv|tsv|tsx?|jsx?|mjs|cjs|mts|cts|vue|svelte|py|rb|go|rs|java|kt|kts|swift|c|cc|cpp|cxx|h|hpp|cs|php|sh|bash|zsh|fish|sql|graphql|gql|proto|lua|r|dart|scala|rst|tex|bat|ps1|b64|base64|gz|gzip|br|bz2?|zip|7z|pdf|png|jpe?g|gif|webp|bmp|ico|avif|jxl|tiff?|heic|heif|mp4|webm|mp3|wav|ogg|avi|mov)$/i.test(seg);
+        if (!hasSlashPath && !hasKnownExt) return null;
+        return make(segStart, segStart + seg.length);
+    }
+
+    #linkTokenAtPoint(clientX: number, clientY: number): { start: number; end: number; text: string } | null {
+        const offset = this.#offsetAtPoint(clientX, clientY);
+        if (offset === null) return null;
+        const value = this.value;
+        return this.#scanLinkAtOffset(value, Math.min(offset, value.length));
+    }
+
+    #dispatchLink(token: { start: number; end: number; text: string }): void {
+        try {
+            this.dispatchEvent(
+                new CustomEvent("cwsp-open-raw-link", {
+                    detail: token,
+                    bubbles: true,
+                    composed: true,
+                    cancelable: true
+                })
+            );
+        } catch {
+            /* ignore */
+        }
+    }
+
+    #openSourceTokenAtPoint(clientX: number, clientY: number): boolean {
+        const token = this.#inlineTokenAtPoint(clientX, clientY);
+        if (token) {
+            this.#dispatchInlineBase64(token);
+            return true;
+        }
+        const link = this.#linkTokenAtPoint(clientX, clientY);
+        if (link) {
+            this.#dispatchLink(link);
+            return true;
+        }
+        return false;
+    }
+
+    #bindInlineBase64(): void {
+        const code = this.#code;
+        if (!code || this.#inlineBoundCode === code) return;
+        this.#unbindInlineBase64();
+        this.#inlineBoundCode = code;
+        const onCodeClick = (e: MouseEvent): void => {
+            if (!(e.ctrlKey || e.metaKey) || e.button !== 0) return;
+            if (!this.#openSourceTokenAtPoint(e.clientX, e.clientY)) return;
+            e.preventDefault();
+            e.stopPropagation();
+        };
+        const onPointerDown = (e: PointerEvent): void => {
+            if (e.pointerType !== "touch") return;
+            this.#cancelInlineTouch();
+            const state: { pointerId: number; startX: number; startY: number; timer: ReturnType<typeof setTimeout> | null } = {
+                pointerId: e.pointerId,
+                startX: e.clientX,
+                startY: e.clientY,
+                timer: null
+            };
+            state.timer = setTimeout(() => {
+                if (this.#inlineTouch !== state) return;
+                state.timer = null;
+                this.#inlineTouch = null;
+                if (!this.#openSourceTokenAtPoint(state.startX, state.startY)) return;
+                this.#suppressContextOnce = true;
+                setTimeout(() => {
+                    this.#suppressContextOnce = false;
+                }, 800);
+                try {
+                    navigator.vibrate?.(10);
+                } catch {
+                    /* optional */
+                }
+            }, 380);
+            this.#inlineTouch = state;
+        };
+        const onPointerMove = (e: PointerEvent): void => {
+            const state = this.#inlineTouch;
+            if (!state || state.pointerId !== e.pointerId) return;
+            if (Math.hypot(e.clientX - state.startX, e.clientY - state.startY) > 10) this.#cancelInlineTouch();
+        };
+        const onPointerEnd = (e: PointerEvent): void => {
+            if (this.#inlineTouch?.pointerId === e.pointerId) this.#cancelInlineTouch();
+        };
+        const onContextMenu = (e: Event): void => {
+            if (!this.#suppressContextOnce) return;
+            e.preventDefault();
+            e.stopPropagation();
+            this.#suppressContextOnce = false;
+        };
+        code.addEventListener("click", onCodeClick);
+        code.addEventListener("pointerdown", onPointerDown);
+        window.addEventListener("pointermove", onPointerMove, { passive: true });
+        window.addEventListener("pointerup", onPointerEnd, { passive: true });
+        window.addEventListener("pointercancel", onPointerEnd, { passive: true });
+        code.addEventListener("contextmenu", onContextMenu);
+        this.#unsubInline = () => {
+            code.removeEventListener("click", onCodeClick);
+            code.removeEventListener("pointerdown", onPointerDown);
+            window.removeEventListener("pointermove", onPointerMove);
+            window.removeEventListener("pointerup", onPointerEnd);
+            window.removeEventListener("pointercancel", onPointerEnd);
+            code.removeEventListener("contextmenu", onContextMenu);
+            this.#cancelInlineTouch();
+            this.#suppressContextOnce = false;
+        };
     }
 
     #bindScrollGuard(): void {
@@ -562,7 +1103,26 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             select.value = this.#encoding;
             select.addEventListener("change", this.#onEncodingChange);
             label.append(select);
-            bar.append(label);
+
+            const makeUrlBtn = (mode: "encode" | "decode"): HTMLButtonElement => {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "cw-raw-editor__btn";
+                btn.textContent = mode === "encode" ? "URL enc" : "URL dec";
+                btn.title = mode === "encode" ? "URL-encode selection or whole text" : "URL-decode selection or whole text";
+                btn.setAttribute("aria-label", mode === "encode" ? "URL encode" : "URL decode");
+                btn.setAttribute(mode === "encode" ? "data-raw-url-encode" : "data-raw-url-decode", "");
+                btn.addEventListener("pointerdown", () => {
+                    this.#pendingUrlRange = this.#selectedCodeRange();
+                });
+                btn.addEventListener("click", () => {
+                    const saved = this.#pendingUrlRange;
+                    this.#pendingUrlRange = null;
+                    this.#transformUrl(mode, saved);
+                });
+                return btn;
+            };
+            bar.append(label, makeUrlBtn("encode"), makeUrlBtn("decode"));
 
             shadow.replaceChildren(style, scroll, bar);
             this.#scroll = scroll;
@@ -570,6 +1130,7 @@ export class CwRawEditorElement extends (typeof HTMLElement != "undefined" ? HTM
             this.#code = code;
             this.#encodingSelect = select;
             this.setEncoding(this.#encoding, false);
+            this.#bindInlineBase64();
         }
         return this.#code;
     }

@@ -21,6 +21,7 @@ import {
     type BookmarksMenuApi
 } from "../navigation/app-menu/bookmarks-menu";
 import { closeDialogWithMotion, startDialogEnter } from "fl-ui/containers/motion";
+import { registerModalDialogBack } from "fl-ui/containers/modal/modal-back";
 
 export type IconResourcePick = {
     /** Durable resource URL (`android-icon:…`, chrome `_favicon`, S2, https…). */
@@ -757,9 +758,12 @@ export async function openIconResourcePicker(opts: PickerOpts): Promise<void> {
     const bookmarksHost = dialog.querySelector<HTMLElement>("[data-bookmarks]");
 
     let closed = false;
+    let unregisterBack: (() => void) | null = null;
     const close = (): void => {
         if (closed) return;
         closed = true;
+        unregisterBack?.();
+        unregisterBack = null;
         closeDialogWithMotion(dialog, () => {
             try {
                 if (dialog.open) dialog.close();
@@ -790,6 +794,7 @@ export async function openIconResourcePicker(opts: PickerOpts): Promise<void> {
     dialog.addEventListener("click", (ev) => {
         if (ev.target === dialog) close();
     });
+    unregisterBack = registerModalDialogBack(dialog);
 
     const setTab = (id: string): void => {
         dialog.dataset.tab = id;

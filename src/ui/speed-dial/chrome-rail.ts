@@ -7,6 +7,7 @@
  */
 
 /* WHY: home-view/ts is a speed-dial symlink — `../navigation` is not calendar/QS. */
+import { ClosePriority, registerCloseable } from "@fest-lib/lure";
 import { closeCalendarFlyout, toggleCalendarFlyout } from "fl-ui/navigation/calendar/CalendarFlyout";
 import { toggleQuickSettingsFlyout } from "fl-ui/navigation/settings/QuickSettings";
 import { getSpeedDialViewOpener } from "./view-opener";
@@ -193,6 +194,17 @@ export function mountChromeRail(host: HTMLElement): () => void {
         open = false;
         syncOpen();
     });
+    const disposeBack = registerCloseable({
+        id: "speed-dial-chrome-rail",
+        priority: ClosePriority.SIDEBAR,
+        isActive: () => open && rail.isConnected,
+        close: () => {
+            if (!open) return false;
+            open = false;
+            syncOpen();
+            return true;
+        }
+    });
 
     const isRailKeepOpenTarget = (ev: Event): boolean => {
         const path =
@@ -224,6 +236,7 @@ export function mountChromeRail(host: HTMLElement): () => void {
     window.addEventListener(TILES_LOCKED_EVENT, syncLock);
 
     return () => {
+        disposeBack();
         disposeExclusive();
         disposeContrast();
         document.removeEventListener("pointerdown", onDocPointer, { capture: true } as EventListenerOptions);

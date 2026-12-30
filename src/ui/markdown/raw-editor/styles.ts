@@ -311,6 +311,21 @@ export const RAW_EDITOR_SHADOW_CSS = `
     min-height: 1.4rem;
     max-width: 8rem;
 }
+.cw-raw-editor__btn {
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 1px solid rgba(128, 128, 128, 0.35);
+    border-radius: 0.3rem;
+    padding: 0.1rem 0.35rem;
+    min-height: 1.4rem;
+    cursor: pointer;
+    white-space: nowrap;
+    touch-action: manipulation;
+}
+.cw-raw-editor__btn:active {
+    background: rgba(0, 122, 204, 0.25);
+}
 
 @media print {
     .code-highlight-overlay { display: none !important; }
@@ -655,6 +670,21 @@ export const RAW_EDITOR_CAPACITOR_CSS = `
     padding: 0.05rem 0.2rem;
     min-height: 1.4rem;
     max-width: 8rem;
+}
+.cw-raw-editor__btn {
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 1px solid rgba(128, 128, 128, 0.35);
+    border-radius: 0.3rem;
+    padding: 0.1rem 0.35rem;
+    min-height: 1.4rem;
+    cursor: pointer;
+    white-space: nowrap;
+    touch-action: manipulation;
+}
+.cw-raw-editor__btn:active {
+    background: rgba(0, 122, 204, 0.25);
 }
 
 @media print {

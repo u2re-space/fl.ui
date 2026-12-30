@@ -24,6 +24,7 @@ import {
     type BookmarksMenuApi
 } from "./bookmarks-menu";
 import { closeDialogWithMotion, startDialogEnter } from "fl-ui/containers/motion";
+import { registerModalDialogBack } from "fl-ui/containers/modal/modal-back";
 
 export type LauncherAppInfo = {
     packageName?: string;
@@ -73,9 +74,12 @@ const openEditorDialog = (inner: string): HTMLDialogElement => {
     modal.className = "speed-dial-editor env-shell-app-menu__chrome-editor";
     modal.innerHTML = inner;
     let closed = false;
+    let unregisterBack: (() => void) | null = null;
     const close = (): void => {
         if (closed) return;
         closed = true;
+        unregisterBack?.();
+        unregisterBack = null;
         closeDialogWithMotion(modal, () => {
             try {
                 if (modal.open) modal.close();
@@ -90,6 +94,7 @@ const openEditorDialog = (inner: string): HTMLDialogElement => {
         close();
     });
     (modal as HTMLDialogElement & { __cwspClose?: () => void }).__cwspClose = close;
+    unregisterBack = registerModalDialogBack(modal);
     document.body.append(modal);
     try {
         modal.showModal();

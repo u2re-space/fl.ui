@@ -30,6 +30,7 @@ import {
 import { isTilesLocked } from "./tiles-lock";
 import { getSpeedDialViewOpener } from "./view-opener";
 import { closeDialogWithMotion, startDialogEnter } from "fl-ui/containers/motion";
+import { registerModalDialogBack } from "fl-ui/containers/modal/modal-back";
 
 export type SpeedDialWidgetKind = "clock" | "search" | "android";
 
@@ -1313,9 +1314,12 @@ const showProviderPicker = async (): Promise<AndroidWidgetBindResult | null> => 
         cancel.className = "btn";
         cancel.textContent = "Cancel";
         let settled = false;
+        let unregisterBack: (() => void) | null = null;
         const finish = (value: AndroidWidgetBindResult | null): void => {
             if (settled) return;
             settled = true;
+            unregisterBack?.();
+            unregisterBack = null;
             closeDialog(dialog);
             resolve(value);
         };
@@ -1332,6 +1336,7 @@ const showProviderPicker = async (): Promise<AndroidWidgetBindResult | null> => 
             finish(null);
             return;
         }
+        unregisterBack = registerModalDialogBack(dialog);
         startDialogEnter(dialog);
 
         void (async () => {
@@ -1403,7 +1408,10 @@ export const openWidgetPicker = async (): Promise<WidgetPickResult | null> =>
         cancel.type = "button";
         cancel.className = "btn";
         cancel.textContent = "Cancel";
+        let unregisterBack: (() => void) | null = null;
         const finish = (value: WidgetPickResult | null): void => {
+            unregisterBack?.();
+            unregisterBack = null;
             closeDialog(dialog);
             resolve(value);
         };
@@ -1431,6 +1439,8 @@ export const openWidgetPicker = async (): Promise<WidgetPickResult | null> =>
             btn.textContent = "Native widgets…";
             btn.addEventListener("click", async () => {
                 btn.disabled = true;
+                unregisterBack?.();
+                unregisterBack = null;
                 closeDialog(dialog);
                 const bound = await showProviderPicker();
                 resolve(bound ? { kind: "android", bound } : null);
@@ -1444,6 +1454,7 @@ export const openWidgetPicker = async (): Promise<WidgetPickResult | null> =>
         } catch {
             finish(null);
         }
+        unregisterBack = registerModalDialogBack(dialog);
         startDialogEnter(dialog);
     });
 

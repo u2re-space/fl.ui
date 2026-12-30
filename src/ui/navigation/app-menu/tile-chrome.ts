@@ -20,6 +20,7 @@ import {
 } from "fl-ui/speed-dial/launcher-state";
 import { attachIconResourcePickButton } from "fl-ui/speed-dial/icon-resource-picker";
 import { closeDialogWithMotion, startDialogEnter } from "fl-ui/containers/motion";
+import { registerModalDialogBack } from "fl-ui/containers/modal/modal-back";
 
 export type AppMenuTileChrome = {
     shape?: string;
@@ -246,9 +247,12 @@ export function openAppMenuTileChromeEditor(opts: {
     sync();
 
     let closed = false;
+    let unregisterBack: (() => void) | null = null;
     const close = (): void => {
         if (closed) return;
         closed = true;
+        unregisterBack?.();
+        unregisterBack = null;
         closeDialogWithMotion(modal, () => {
             try {
                 if (modal.open) modal.close();
@@ -294,6 +298,7 @@ export function openAppMenuTileChromeEditor(opts: {
         ev.preventDefault();
         close();
     });
+    unregisterBack = registerModalDialogBack(modal);
 
     document.body.append(modal);
     try {
