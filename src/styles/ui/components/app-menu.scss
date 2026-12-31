@@ -293,10 +293,12 @@
             block-size: 2.25rem;
             min-inline-size: 2.25rem;
             min-block-size: 2.25rem;
+            touch-action: pan-y;
 
             ui-icon:not([data-launcher-icon]) {
                 inline-size: 1.5rem !important;
                 block-size: 1.5rem !important;
+                touch-action: pan-y;
                 --icon-size: 1.5rem;
                 --icon-padding: 0px;
             }
@@ -339,10 +341,12 @@
             block-size: 2.5rem;
             min-inline-size: 2.5rem;
             min-block-size: 2.5rem;
+            touch-action: pan-y;
 
             ui-icon:not([data-launcher-icon]) {
                 inline-size: 1.75rem !important;
                 block-size: 1.75rem !important;
+                touch-action: pan-y;
                 --icon-size: 1.75rem;
                 --icon-padding: 0px;
             }
@@ -565,6 +569,10 @@
         user-select: none;
     }
 
+    .env-shell-app-menu__tile-icon {
+        touch-action: pan-y !important;
+    }
+
     /* PERF: offscreen launcher tiles stay out of the scroll layer until they approach. */
     html[data-cwsp-native-shell="capacitor"] .env-shell-app-menu__tile {
         content-visibility: auto;
@@ -636,9 +644,10 @@
         overflow: hidden;
         contain: layout style;
         pointer-events: none;
+        touch-action: pan-y;
 
         &[data-shape="circle"] {
-            border-radius: 50% !important;
+            border-radius: 50cqmin !important;
         }
 
         &[data-shape="squircle"] {
@@ -646,7 +655,7 @@
         }
 
         &[data-shape="square"] {
-            border-radius: 12% !important;
+            border-radius: 8cqmin !important;
         }
 
         &[data-shape="wavy"] {
@@ -684,6 +693,7 @@
             border-radius: 0;
             transform: scale(var(--sd-item-icon-scale, var(--sd-launcher-icon-scale, 1.28)));
             transform-origin: center;
+            touch-action: pan-y;
         }
 
         ui-icon[data-launcher-icon] {
@@ -700,6 +710,7 @@
             pointer-events: none;
             transform: scale(var(--sd-item-icon-scale, var(--sd-launcher-icon-scale, 1.28)));
             transform-origin: center;
+            touch-action: pan-y;
         }
 
         &[data-figure-color][data-icon-display="colored"] {
@@ -744,6 +755,7 @@
         box-sizing: border-box;
         overflow: hidden;
         color: var(--color-on-primary-container, var(--env-app-menu-ink));
+        touch-action: pan-y;
         --icon-color: var(--color-on-primary-container, var(--env-app-menu-ink));
 
         /* WHY: `.shaped` stretch/fit-content + 1.5rem beat 50% — plate was not a disk. */
@@ -805,6 +817,7 @@
             .env-shell-app-menu__tile-favicon,
             ui-icon {
                 object-fit: contain;
+                touch-action: pan-y;
             }
 
             img.sd-icon-silhouette,
@@ -817,6 +830,7 @@
                 opacity: 0.4;
                 filter: brightness(0) blur(6px);
                 transform: translateY(10%);
+                touch-action: pan-y;
             }
 
             img[data-launcher-icon]:not(.sd-icon-silhouette),
@@ -859,6 +873,7 @@
             border-radius: 0;
             transform: scale(var(--sd-item-icon-scale, var(--sd-launcher-icon-scale, 1.28)));
             transform-origin: center;
+            touch-action: pan-y;
         }
 
         img[data-launcher-icon][data-icon-pack],
@@ -880,6 +895,7 @@
             object-position: center;
             pointer-events: none;
             border-radius: 4px;
+            touch-action: pan-y;
         }
 
         /* Phosphor glyphs — rem box; % --icon-size collapses in this plate. */
@@ -898,6 +914,7 @@
             --icon-color: currentColor;
             color: inherit;
             pointer-events: none;
+            touch-action: pan-y;
         }
 
         ui-icon[data-launcher-icon] {
@@ -915,6 +932,7 @@
             z-index: 1;
             transform: scale(var(--sd-item-icon-scale, var(--sd-launcher-icon-scale, 1.28)));
             transform-origin: center;
+            touch-action: pan-y;
         }
 
         &[data-icon-display="masked"] ui-icon,

@@ -27,6 +27,18 @@
     initial-value: 0;
 }
 
+@property --data-inline-size {
+    syntax: "<length>";
+    inherits: true;
+    initial-value: 0px;
+}
+
+@property --data-block-size {
+    syntax: "<length>";
+    inherits: true;
+    initial-value: 0px;
+}
+
 /*
  * Keep launcher typography close to its component contract.
  */
@@ -368,23 +380,28 @@
 
     .sd-widget-host {
         --data-orient: attr(data-widget-orient type(<number>), 0);
+
+        .sd-widget {
+            --data-inline-size: 100cqw;
+            --data-block-size: 100cqh;
+        }
     }
 
     /* INVARIANT: rotate widget content with the logical grid; chrome stays physical. */
     .sd-widget-host[data-widget-orient="0"] > .sd-widget,
     .sd-widget-host[data-widget-orient="2"] > .sd-widget {
         --data-writing-mode: if(style(--data-orient: 0): vertical-rl; else: sideways-lr);
-        writing-mode: if(style(--cell-span-x < var(--cell-span-y)): var(--data-writing-mode, vertical-rl); else: horizontal-tb);
+        writing-mode: if(style(--data-inline-size: 100cqmin): var(--data-writing-mode, vertical-rl); else: horizontal-tb);
     }
 
     .sd-widget-host[data-widget-orient="1"] > .sd-widget {
         --data-writing-mode: if(style(--data-orient: 1): sideways-lr; else: vertical-rl);
-        writing-mode: if(style(--cell-span-x < var(--cell-span-y)): var(--data-writing-mode, sideways-lr); else: horizontal-tb);
+        writing-mode: if(style(--data-inline-size: 100cqmin): var(--data-writing-mode, sideways-lr); else: horizontal-tb);
     }
 
     .sd-widget-host[data-widget-orient="3"] > .sd-widget {
         --data-writing-mode: if(style(--data-orient: 3): vertical-rl; else: sideways-lr);
-        writing-mode: if(style(--cell-span-x < var(--cell-span-y)): var(--data-writing-mode, vertical-rl); else: horizontal-tb);
+        writing-mode: if(style(--data-inline-size: 100cqmin): var(--data-writing-mode, vertical-rl); else: horizontal-tb);
     }
 
     .sd-widget-host > :is(ui-icon, .ui-ws-item-icon-native, img[data-launcher-icon], .ui-ws-item-icon-img, .ui-ws-item-icon-mask) {
@@ -447,7 +464,7 @@
     }
 
     .sd-widget__time {
-        font-size: clamp(1.6rem, min(25cqmax, 60cqmin), 10rem);
+        font-size: clamp(min(1.2rem, 60%), min(30cqmax, 60cqmin), 10rem);
         font-weight: 650;
         line-height: 1;
         letter-spacing: 0.01em;
@@ -455,28 +472,30 @@
         font-feature-settings: "tnum" 1;
         text-align: center;
         white-space: nowrap;
-        overflow: hidden;
+        overflow: visible;
         text-overflow: ellipsis;
         max-inline-size: 100%;
         color: color-mix(in oklab, var(--sd-you-ink) 78%, var(--sd-widget-seed) 22%);
         text-shadow:
             0 1px 2px var(--sd-cast-ink, rgb(0 0 0 / 0.88)),
             0 0 12px var(--sd-cast-glow, rgb(0 0 0 / 0.45));
+        padding: 0px;
     }
 
     .sd-widget__date {
         font-variant-numeric: tabular-nums;
-        font-size: clamp(0.75rem, min(10cqmax, 60cqmin), 2.75rem);
+        font-size: clamp(min(0.5rem, 40%), min(10cqmax, 40cqmin), 2.75rem);
         opacity: 0.86;
         text-align: center;
         white-space: nowrap;
-        overflow: hidden;
+        overflow: visible;
         text-overflow: ellipsis;
         max-inline-size: 100%;
         color: color-mix(in oklab, var(--sd-you-ink) 88%, var(--wallpaper-contrast-color, var(--env-launcher-fg)) 12%);
         text-shadow:
             0 1px 2px var(--sd-cast-ink, rgb(0 0 0 / 0.88)),
             0 0 8px var(--sd-cast-glow, rgb(0 0 0 / 0.45));
+        padding: 0px;
     }
 
     .ui-ws-item[data-widget="android"] {
@@ -1059,16 +1078,18 @@
                 --launcher-icon-mask-scale: 1.12;
                 /*grid-column: 1 / -1;
                 grid-row: 1 / -1;*/
-                aspect-ratio: 1 / 1;
+                aspect-ratio: 1 / 1 !important;
+                overflow: visible;
 
                 /* WHY: `.shaped` later-layer stretch/fit-content made icon plates non-square. */
                 &.shaped:not(.sd-widget-host) {
                     aspect-ratio: 1 / 1 !important;
-                    inline-size: min(100%, var(--tile-size, 4rem)) !important;
-                    block-size: min(100%, var(--tile-size, 4rem)) !important;
+                    inline-size: min(100cqmin, var(--tile-size, 4rem)) !important;
+                    block-size: min(100cqmin, var(--tile-size, 4rem)) !important;
                     /* WHY: `@layer components` `contain:strict` + 1.25rem pad boxes the glyph on WebView. */
                     contain: none !important;
                     padding: 0.35rem !important;
+                    overflow: clip;
                 }
 
                 pointer-events: auto;
@@ -1149,8 +1170,8 @@
                  */
                 &[data-shape="circle"] {
                     aspect-ratio: 1 / 1 !important;
-                    inline-size: min(100%, var(--tile-size, 4rem)) !important;
-                    block-size: min(100%, var(--tile-size, 4rem)) !important;
+                    inline-size: min(100cqmin, var(--tile-size, 4rem)) !important;
+                    block-size: min(100cqmin, var(--tile-size, 4rem)) !important;
                     max-inline-size: var(--tile-size, 4rem);
                     max-block-size: var(--tile-size, 4rem);
                     border-radius: 50% !important;
@@ -1161,10 +1182,10 @@
                 }
 
                 &[data-shape="square"] {
-                    border-radius: max(0.55rem, 14%) !important;
+                    border-radius: max(0.5rem, 6cqmin) !important;
 
-                    @supports (corner-shape: square) {
-                        corner-shape: square;
+                    @supports (corner-shape: squircle) {
+                        corner-shape: squircle;
                     }
                 }
 
@@ -1276,8 +1297,8 @@
                 img[data-launcher-icon]:not([data-bookmark-favicon]) {
                     position: absolute;
                     inset: 0;
-                    inline-size: 100%;
-                    block-size: 100%;
+                    inline-size: 100cqmin;
+                    block-size: 100cqmin;
                     object-fit: cover;
                     object-position: center;
                     pointer-events: none;
@@ -1341,7 +1362,7 @@
 
                     &[data-launcher-icon] {
                         --icon-padding: 0px;
-                        --icon-size: 100%;
+                        --icon-size: 100cqmin;
                         color: inherit;
                     }
                 }
