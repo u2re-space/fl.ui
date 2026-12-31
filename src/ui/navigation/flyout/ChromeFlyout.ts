@@ -4,7 +4,7 @@
  * Change date and time: 08.30.00_02.08.2026
  * Reason for changes: Shared overlay host for Calendar + Quick Settings (Win11-like).
  */
-import { bindOutsideDismiss, registerTransientOverlay } from "@fest-lib/lure";
+import { bindOutsideDismiss, ClosePriority, registerTransientOverlay } from "@fest-lib/lure";
 import { restoreElementInteractive, startElementEnter, startElementExit } from "fl-ui/containers/motion";
 
 
@@ -22,6 +22,8 @@ export type ChromeFlyoutController = {
     el: HTMLElement;
     close: () => void;
     contains: (node: EventTarget | null) => boolean;
+    /** Optional guard: PiP-owned calendar must not consume the host back gesture. */
+    isBackActive?: () => boolean;
 };
 
 type FlyoutSession = {
@@ -234,11 +236,14 @@ export const registerOpenFlyout = (ctrl: ChromeFlyoutController): void => {
         unregisterBack: registerTransientOverlay({
             id: `chrome-flyout-${ctrl.kind}`,
             kind: "overlay",
+            /* WHY: chrome flyouts sit above rails/sidebars and must close on Back before them. */
+            priority: ClosePriority.DIALOG,
             element: ctrl.el,
             isActive: () => openControllers.get(ctrl.kind)?.el === ctrl.el
                 && ctrl.el.isConnected
                 && !ctrl.el.hidden
-                && ctrl.el.hasAttribute("open"),
+                && ctrl.el.hasAttribute("open")
+                && (ctrl.isBackActive ? ctrl.isBackActive() : true),
             close: () => {
                 closeChromeFlyout(ctrl.kind);
                 return true;

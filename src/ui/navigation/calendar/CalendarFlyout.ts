@@ -377,7 +377,8 @@ export function toggleCalendarFlyout(anchor?: HTMLElement | null): void {
                 el.close();
                 closeChromeFlyout(FLYOUT_KIND);
             },
-            contains: (node) => node instanceof Node && el.contains(node)
+            contains: (node) => node instanceof Node && el.contains(node),
+            isBackActive: () => !isCalendarPipOpen()
         };
     });
 }
