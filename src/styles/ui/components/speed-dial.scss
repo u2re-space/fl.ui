@@ -447,7 +447,7 @@
     }
 
     .sd-widget__time {
-        font-size: clamp(1.6rem, 25cqmax, 10rem);
+        font-size: clamp(1.6rem, min(25cqmax, 60cqmin), 10rem);
         font-weight: 650;
         line-height: 1;
         letter-spacing: 0.01em;
@@ -466,7 +466,7 @@
 
     .sd-widget__date {
         font-variant-numeric: tabular-nums;
-        font-size: clamp(0.75rem, 10cqmax, 2.75rem);
+        font-size: clamp(0.75rem, min(10cqmax, 60cqmin), 2.75rem);
         opacity: 0.86;
         text-align: center;
         white-space: nowrap;
